@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { getApiBase, getSavedApiBase, saveApiBase, isNativeApp, loadCapacitorModules } from './api.js';
+import { getApiBase, getSavedApiBase, saveApiBase, isNativeApp } from './api.js';
 
 const API_BASE = getApiBase();
 
@@ -239,8 +239,7 @@ function App() {
     }
     setScanStatus('正在打开摄像头...');
     try {
-      const [cameraMod] = await loadCapacitorModules();
-      const { Camera, CameraResultType, CameraSource } = cameraMod;
+      const { Camera, CameraResultType, CameraSource } = await import('./api.js').then(m => m.loadCameraModule());
       const photo = await Camera.getPhoto({
         resultType: CameraResultType.Uri,
         source: CameraSource.Camera,
