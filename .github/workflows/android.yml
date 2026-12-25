@@ -40,6 +40,12 @@ jobs:
         working-directory: mobile-app/web
         run: npx cap sync android
 
+      - name: Inject camera permissions
+        working-directory: mobile-app/web/android/app/src/main
+        run: |
+          grep -q 'android.permission.CAMERA' AndroidManifest.xml || sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />|' AndroidManifest.xml
+          grep -q 'CAMERA' AndroidManifest.xml && echo 'CAMERA permission injected' || (echo 'inject failed'; exit 1)
+
       - name: Build APK
         working-directory: mobile-app/web/android
         run: |
