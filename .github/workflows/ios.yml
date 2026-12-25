@@ -27,7 +27,7 @@ jobs:
       - name: Install Capacitor
         working-directory: mobile-app/web
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/ios
+          npm install @capacitor/core@8.7.2 @capacitor/cli@8.7.2 @capacitor/ios@8.7.2
           npx cap add ios
 
       - name: Sync Capacitor
