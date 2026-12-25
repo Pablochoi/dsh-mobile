@@ -1,0 +1,66 @@
+name: iOS Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        working-directory: mobile-app/web
+        run: npm ci
+
+      - name: Build web
+        working-directory: mobile-app/web
+        run: npm run build
+
+      - name: Install Capacitor
+        working-directory: mobile-app/web
+        run: |
+          npm install @capacitor/core @capacitor/cli @capacitor/ios
+          npx cap add ios
+
+      - name: Sync Capacitor
+        working-directory: mobile-app/web
+        run: npx cap sync ios
+
+      - name: Patch Info.plist (allow cleartext HTTP)
+        working-directory: mobile-app/web/ios/App/App
+        run: |
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" Info.plist
+          /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" Info.plist
+
+      - name: Build unsigned IPA (device)
+        working-directory: mobile-app/web/ios/App
+        run: |
+          xcodebuild -workspace App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package IPA
+        working-directory: mobile-app/web/ios/App
+        run: |
+          mkdir -p Payload
+          cp -r build/Release-iphoneos/App.app Payload/
+          zip -r app-unsigned.ipa Payload/
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-unsigned-ipa
+          path: mobile-app/web/ios/App/app-unsigned.ipa
+          retention-days: 30
