@@ -75,14 +75,7 @@ export function expandProbes(rawUrl) {
   return Array.from(probes);
 }
 
-// 动态加载 Capacitor 原生 API（避免浏览器环境报错）
-let capModulesPromise = null;
-export function loadCapacitorModules() {
-  if (!capModulesPromise) {
-    capModulesPromise = Promise.all([
-      import('@capacitor/camera'),
-      import('@capacitor/preferences'),
-    ]);
-  }
-  return capModulesPromise;
+// 动态加载 Capacitor Camera API（避免浏览器环境报错）
+export function loadCameraModule() {
+  return import('@capacitor/camera');
 }
