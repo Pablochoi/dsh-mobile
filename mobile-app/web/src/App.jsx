@@ -3,6 +3,23 @@ import { getApiBase, getSavedApiBase, saveApiBase, isNativeApp, loadCapacitorMod
 
 const API_BASE = getApiBase();
 
+// ===== 主题（跟随系统 + 手动覆盖，持久化） =====
+const THEME_KEY = 'dsh_theme';
+function getThemeMode() {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    if (v === 'light' || v === 'dark' || v === 'auto') return v;
+  } catch (e) { /* ignore */ }
+  return 'auto';
+}
+function applyThemeMode(mode) {
+  const dark = mode === 'dark' ||
+    (mode === 'auto' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.classList.toggle('dark', dark);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = dark ? '#111318' : '#ffffff';
+}
+
 // ===== 工具函数 =====
 function fmtTime(ts) {
   if (!ts) return '';
@@ -106,9 +123,29 @@ function App() {
   const [scanStatus, setScanStatus] = useState('');
   const [autoFound, setAutoFound] = useState([]);
   const [autoSearching, setAutoSearching] = useState(false);
+  const [themeMode, setThemeMode] = useState(getThemeMode);
 
   const selectedSession = sessions.find(s => s.id === selectedId);
   const chatMessages = toChatMessages(events);
+
+  // 应用主题 + 监听系统深色变化（auto 模式）
+  useEffect(() => {
+    applyThemeMode(themeMode);
+    if (themeMode !== 'auto' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => applyThemeMode('auto');
+    mq.addEventListener ? mq.addEventListener('change', onChange) : mq.addListener(onChange);
+    return () => {
+      mq.removeEventListener ? mq.removeEventListener('change', onChange) : mq.removeListener(onChange);
+    };
+  }, [themeMode]);
+
+  const cycleTheme = () => {
+    const next = themeMode === 'auto' ? 'light' : themeMode === 'light' ? 'dark' : 'auto';
+    setThemeMode(next);
+    try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* ignore */ }
+    applyThemeMode(next);
+  };
 
   // 打开设置弹窗
   const openSettings = () => {
@@ -445,9 +482,20 @@ function App() {
           <header className="list-header">
             <div className="list-title-row">
               <h1>DSH 会话</h1>
-              <button className="icon-btn" title="服务器设置" onClick={openSettings}>
+              <div className="title-actions">
+                <button className="icon-btn" title={`主题：${themeMode === 'auto' ? '跟随系统' : themeMode === 'light' ? '浅色' : '深色'}（点击切换）`} onClick={cycleTheme}>
+                  {themeMode === 'dark' ? (
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+                  ) : themeMode === 'light' ? (
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+                  ) : (
+                    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 2v20"/><path d="M12 2a10 10 0 0 1 0 20" fill="currentColor"/></svg>
+                  )}
+                </button>
+                <button className="icon-btn" title="服务器设置" onClick={openSettings}>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-              </button>
+                </button>
+              </div>
             </div>
             <div className="search-pill">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
