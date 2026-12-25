@@ -1,0 +1,9 @@
+{
+  "appId": "com.dsh.mobile",
+  "appName": "DSH Mobile",
+  "webDir": "dist",
+  "server": {
+    "cleartext": true,
+    "androidScheme": "http"
+  }
+}
