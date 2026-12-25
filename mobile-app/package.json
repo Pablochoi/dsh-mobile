@@ -1,0 +1,15 @@
+{
+  "name": "dsh-mobile-app",
+  "version": "1.0.0",
+  "description": "DSH mobile app backend: session reader, scanner, HTTP API, SSE",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
