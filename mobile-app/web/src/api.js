@@ -42,3 +42,47 @@ export function saveApiBase(url) {
   }
   window.location.reload();
 }
+
+// 检测当前是否在 Capacitor 原生环境
+export function isNativeApp() {
+  return typeof window !== 'undefined' && !!window.Capacitor;
+}
+
+// 把任意 host 归一化为可探测的局域网 IP 列表
+// 输入 Tailscale 100.x / IPv6 / hostname / IP，输出探测候选
+export function expandProbes(rawUrl) {
+  let host = rawUrl.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  // 去端口
+  host = host.replace(/:\d+$/, '');
+  const probes = new Set();
+  const add = (h) => { if (h && !/^\s*$/.test(h)) probes.add(h); };
+  // IPv4 直接用
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) {
+    add(host);
+    add(host.replace(/\.\d{1,3}$/, '.1'));
+    add(host.replace(/\.\d{1,3}$/, '.188'));
+    add(host.replace(/\.\d{1,3}$/, '.255'));
+  } else if (/^100\./.test(host)) {
+    // Tailscale：直接探测
+    add(host);
+  } else {
+    // hostname / mDNS：先试自身，再试常见网段
+    add(host);
+    ['192.168.0.', '192.168.1.', '192.168.31.', '192.168.100.', '192.168.110.', '192.168.111.', '10.0.0.'].forEach(p => {
+      add(p + '1');
+    });
+  }
+  return Array.from(probes);
+}
+
+// 动态加载 Capacitor 原生 API（避免浏览器环境报错）
+let capModulesPromise = null;
+export function loadCapacitorModules() {
+  if (!capModulesPromise) {
+    capModulesPromise = Promise.all([
+      import('@capacitor/camera'),
+      import('@capacitor/preferences'),
+    ]);
+  }
+  return capModulesPromise;
+}
