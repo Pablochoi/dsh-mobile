@@ -1,20 +1,110 @@
 import { useState, useEffect, useRef } from 'react';
-import { getApiBase } from './api.js';
+import { getApiBase, getSavedApiBase, saveApiBase } from './api.js';
 
 const API_BASE = getApiBase();
+
+// ===== 工具函数 =====
+function fmtTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  if (sameDay) return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  return d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function fmtDate(ts) {
+  if (!ts) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return '今天';
+  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
+  if (d.toDateString() === yesterday.toDateString()) return '昨天';
+  return d.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
+}
+
+// 从事件对象提取正文文本（拼接 content 数组里的 text 块）
+function extractText(ev) {
+  try {
+    const msg = ev.data?.message;
+    if (!msg) return '';
+    const content = msg.content;
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+      return content
+        .filter(b => b.type === 'text' || b.type === 'input_text' || b.type === 'output_text')
+        .map(b => b.text || '')
+        .join('\n');
+    }
+    return '';
+  } catch (e) { return ''; }
+}
+
+// 从事件对象提取思考文本（reasoning 块）
+function extractThinking(ev) {
+  try {
+    const content = ev.data?.message?.content;
+    if (!Array.isArray(content)) return '';
+    return content
+      .filter(b => b.type === 'reasoning' || b.type === 'thinking')
+      .map(b => b.text || b.thinking || '')
+      .join('\n');
+  } catch (e) { return ''; }
+}
+
+// 把事件流转成聊天记录数组
+function toChatMessages(events) {
+  const out = [];
+  for (const ev of events) {
+    if (ev.type === 'user/message') {
+      const text = extractText(ev);
+      if (text.trim()) out.push({ kind: 'user', text, time: ev.time, seq: ev.seq });
+    } else if (ev.type === 'assistant/message') {
+      const text = extractText(ev);
+      const thinking = extractThinking(ev);
+      if (text.trim() || thinking.trim()) {
+        out.push({ kind: 'assistant', text, thinking, time: ev.time, seq: ev.seq });
+      }
+    }
+    // system/message 是系统提示词，不显示
+  }
+  return out;
+}
+
+// 会话列表副标题：最近事件摘要
+function sessionSubtitle(s) {
+  if (s.currentProgress) return s.currentProgress;
+  if (s.cwd) return s.cwd;
+  return '';
+}
+
+const statusLabel = (s) => {
+  switch (s) {
+    case 'running': return '进行中';
+    case 'waiting-approval': return '待确认';
+    case 'aborted': return '已中断';
+    default: return '空闲';
+  }
+};
 
 function App() {
   const [sessions, setSessions] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [events, setEvents] = useState([]);
-  const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [eventsLoading, setEventsLoading] = useState(false);
   const [error, setError] = useState(null);
   const [view, setView] = useState('list'); // 'list' | 'detail'
+  const [showSettings, setShowSettings] = useState(false);
+  const [serverUrl, setServerUrl] = useState('');
+  const [searchText, setSearchText] = useState('');
   const [nextSinceSeq, setNextSinceSeq] = useState(0);
-  const [totalSeq, setTotalSeq] = useState(0);
-  const eventListRef = useRef(null);
+  const chatRef = useRef(null);
   const sseRef = useRef(null);
+  const [autoScroll, setAutoScroll] = useState(true);
+
+  const selectedSession = sessions.find(s => s.id === selectedId);
+  const chatMessages = toChatMessages(events);
 
   // 加载会话列表
   const loadSessions = async () => {
@@ -25,10 +115,6 @@ function App() {
       const data = await res.json();
       if (data.ok) {
         setSessions(data.sessions || []);
-        // 如果没有选中会话且列表非空，选中第一个
-        if (!selectedId && data.sessions && data.sessions.length > 0) {
-          setSelectedId(data.sessions[0].id);
-        }
       } else {
         setError(data.error || '加载会话列表失败');
       }
@@ -41,32 +127,22 @@ function App() {
 
   // 加载选中会话的事件
   const loadEvents = async (sessionId, sinceSeq = 0) => {
+    if (sinceSeq === 0) setEventsLoading(true);
     try {
       const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/events?sinceSeq=${sinceSeq}`);
       const data = await res.json();
       if (data.ok) {
-        setEvents(data.events || []);
-        setTotalSeq(data.totalSeq || 0);
+        if (sinceSeq === 0) {
+          setEvents(data.events || []);
+        } else {
+          setEvents(prev => [...prev, ...(data.events || [])]);
+        }
         setNextSinceSeq(data.sinceSeq + (data.returned || 0));
-        setStatus(data.status || null);
-      } else {
-        setError(data.error || '加载事件失败');
       }
     } catch (e) {
-      setError('加载事件失败：' + e.message);
-    }
-  };
-
-  // 加载会话状态
-  const loadStatus = async (sessionId) => {
-    try {
-      const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/status`);
-      const data = await res.json();
-      if (data.ok) {
-        setStatus({ cardStatus: data.cardStatus, status: data.status, lastEventTime: data.lastEventTime, errors: data.errors });
-      }
-    } catch (e) {
-      // 状态接口失败不影响主流程
+      // 静默失败，重试按钮可恢复
+    } finally {
+      setEventsLoading(false);
     }
   };
 
@@ -74,11 +150,8 @@ function App() {
   const selectSession = (id) => {
     setSelectedId(id);
     setEvents([]);
-    setTotalSeq(0);
     setNextSinceSeq(0);
-    loadEvents(id, 0);
-    loadStatus(id);
-    // 重新建立 SSE 连接（过滤该会话）
+    setAutoScroll(true);
     setupSSE(id);
     setView('detail');
   };
@@ -89,90 +162,53 @@ function App() {
       try { sseRef.current.close(); } catch (e) { /* ignore */ }
       sseRef.current = null;
     }
-
     const url = new URL(`${API_BASE}/events`, window.location.origin);
     if (sessionId) url.searchParams.set('sessionId', sessionId);
     url.searchParams.set('sinceSeq', '0');
-
     const es = new EventSource(url.toString());
     sseRef.current = es;
 
-    es.onopen = () => {
-      // 连接打开，snapshot 会在 onmessage 里到达
+    const handleSnapshot = (data) => {
+      if (!data || !data.id) return;
+      setSessions(prev => {
+        const idx = prev.findIndex(s => s.id === data.id);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = { ...next[idx], ...data };
+          return next;
+        }
+        return [data, ...prev];
+      });
     };
+
+    es.addEventListener('snapshot', (e) => {
+      try { handleSnapshot(JSON.parse(e.data)); } catch (err) { /* ignore */ }
+    });
 
     es.onmessage = (e) => {
       try {
         const data = JSON.parse(e.data);
         if (data.ok === false) return;
-        // 更新会话列表（来自 snapshot 或 session-changed 推送）
-        if (data.id && data.cardStatus !== undefined) {
-          // 单个会话的快照/变更推送
-          setSessions(prev => {
-            const idx = prev.findIndex(s => s.id === data.id);
-            if (idx >= 0) {
-              const next = [...prev];
-              next[idx] = { ...next[idx], ...data };
-              return next;
-            }
+        // 新消息事件直接追加到当前会话
+        if (selectedId && (data.type === 'user/message' || data.type === 'assistant/message')) {
+          setEvents(prev => {
+            if (data.seq != null && prev.some(p => p.seq === data.seq)) return prev;
             return [...prev, data];
           });
-          if (selectedId === data.id) {
-            setStatus({ cardStatus: data.cardStatus, status: data.status, lastEventTime: data.lastEventTime, errors: data.errors });
-          }
         }
-      } catch (err) {
-        // 忽略非 JSON 消息（心跳等）
-      }
+      } catch (err) { /* 心跳等非 JSON 消息忽略 */ }
     };
-
-    // SSE 服务端发送的 event: snapshot / session-changed 会走 onmessage（浏览器默认）
-    // 如果服务端指定了 event 类型，可用 addEventListener 监听
-    es.addEventListener('snapshot', (e) => {
-      try {
-        const data = JSON.parse(e.data);
-        if (data.id) {
-          setSessions(prev => {
-            const idx = prev.findIndex(s => s.id === data.id);
-            if (idx >= 0) {
-              const next = [...prev];
-              next[idx] = { ...next[idx], ...data };
-              return next;
-            }
-            return [...prev, data];
-          });
-          if (selectedId === data.id) {
-            setStatus({ cardStatus: data.cardStatus, status: data.status, lastEventTime: data.lastEventTime, errors: data.errors });
-          }
-        }
-      } catch (err) { /* ignore */ }
-    });
 
     es.addEventListener('session-changed', (e) => {
       try {
         const data = JSON.parse(e.data);
-        if (data.id) {
-          setSessions(prev => {
-            const idx = prev.findIndex(s => s.id === data.id);
-            if (idx >= 0) {
-              const next = [...prev];
-              next[idx] = { ...next[idx], cardStatus: data.cardStatus, status: data.status, lastEventTime: data.lastEventTime, eventCount: data.eventCount };
-              return next;
-            }
-            return [...prev, data];
-          });
-          if (selectedId === data.id) {
-            setStatus({ cardStatus: data.cardStatus, status: data.status, lastEventTime: data.lastEventTime, errors: data.errors });
-            // 增量拉取新事件
-            loadEvents(selectedId, nextSinceSeq);
-          }
+        handleSnapshot(data);
+        // 当前会话有新事件时增量拉取
+        if (data.id === selectedId && data.seq > nextSinceSeq) {
+          loadEvents(selectedId, nextSinceSeq);
         }
       } catch (err) { /* ignore */ }
     });
-
-    es.onerror = () => {
-      // SSE 断开后浏览器会自动重连，这里不主动关闭
-    };
   };
 
   useEffect(() => {
@@ -188,7 +224,6 @@ function App() {
     if (selectedId) {
       setupSSE(selectedId);
       loadEvents(selectedId, 0);
-      loadStatus(selectedId);
     }
     return () => {
       if (sseRef.current) {
@@ -197,199 +232,205 @@ function App() {
     };
   }, [selectedId]);
 
-  // 滚动到底部
+  // 自动滚动到底部
   useEffect(() => {
-    if (eventListRef.current) {
-      eventListRef.current.scrollTop = eventListRef.current.scrollHeight;
+    if (autoScroll && chatRef.current) {
+      chatRef.current.scrollTop = chatRef.current.scrollHeight;
     }
-  }, [events]);
+  }, [events, autoScroll]);
 
-  const typeLabel = (type) => {
-    const labels = {
-      'user/message': '用户消息',
-      'assistant/message': '助手消息',
-      'tool/call': '工具调用',
-      'tool/result': '工具结果',
-      'turn/start': '轮次开始',
-      'turn/end': '轮次结束',
-      'step/start': '步骤开始',
-      'step/end': '步骤结束',
-      'approval/asked': '请求审批',
-      'approval/decided': '审批决定',
-      'job/registered': '任务注册',
-      'job/settled': '任务完成',
-      'goal/change': '目标变更',
-      'todo/write': '待办更新',
-      'session/title': '会话标题',
-      'model/selection': '模型选择',
-      'request/context': '上下文请求'
-    };
-    return labels[type] || type;
+  const handleChatScroll = () => {
+    const el = chatRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    setAutoScroll(atBottom);
   };
 
-  const statusColor = (s) => {
-    switch (s) {
-      case 'idle': return '#94a3b8';
-      case 'running': return '#38bdf8';
-      case 'waiting-approval': return '#fbbf24';
-      case 'aborted': return '#f87171';
-      default: return '#94a3b8';
-    }
-  };
+  // 会话列表搜索过滤
+  const filteredSessions = sessions.filter(s => {
+    if (!searchText.trim()) return true;
+    const q = searchText.trim().toLowerCase();
+    return (s.id && s.id.toLowerCase().includes(q)) ||
+           (s.cwd && s.cwd.toLowerCase().includes(q)) ||
+           (s.currentProgress && s.currentProgress.toLowerCase().includes(q));
+  });
 
-  const selectedSession = sessions.find(s => s.id === selectedId);
+  // 按日期分组
+  const groupedSessions = [];
+  let lastDateKey = null;
+  for (const s of filteredSessions) {
+    const ts = s.updatedAt || s.lastEventTime || s.createdAt || 0;
+    const dateKey = fmtDate(ts);
+    if (dateKey !== lastDateKey) {
+      groupedSessions.push({ type: 'header', key: dateKey, label: dateKey });
+      lastDateKey = dateKey;
+    }
+    groupedSessions.push({ type: 'session', data: s });
+  }
 
   return (
-    <div className={`app view-${view}`}>
-      {/* 侧边栏：会话列表 */}
-      <aside className="sidebar">
-        <div className="sidebar-header">
-          <span className="dot"></span>
-          <h1>DSH 会话</h1>
-        </div>
-        <div className="search-box">
-          <input
-            type="text"
-            placeholder="搜索会话 ID..."
-            autoComplete="off"
-          />
-        </div>
-        <div className="sessions-list">
-          {loading ? (
-            <div className="empty-state"><span className="spinner"></span> 加载中...</div>
-          ) : sessions.length === 0 && error ? (
-            <div className="empty-state error-state">
-              <div>加载失败：{error}</div>
-              <div className="empty-hint">请确认后端已启动且手机与电脑在同一局域网</div>
-              <button className="retry-btn" onClick={loadSessions}>重试</button>
+    <div className="app">
+      {view === 'detail' && (
+        <header className="chat-header">
+          <button className="icon-btn" onClick={() => { setView('list'); if (sseRef.current) { try { sseRef.current.close(); } catch (e) {} sseRef.current = null; } }} title="返回">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+          </button>
+          <div className="chat-header-info">
+            <div className="chat-header-title">DSH 会话</div>
+            <div className="chat-header-sub">
+              <span className={`mini-badge ${selectedSession?.cardStatus || 'idle'}`}>{statusLabel(selectedSession?.cardStatus)}</span>
+              <span className="chat-header-id" title={selectedId}>{selectedId}</span>
             </div>
-          ) : sessions.length === 0 ? (
-            <div className="empty-state">暂无会话</div>
-          ) : (
-            sessions.map(s => (
-              <div
-                key={s.id}
-                className={`session-item ${selectedId === s.id ? 'selected' : ''} ${s.cardStatus === 'running' ? 'active' : ''}`}
-                onClick={() => selectSession(s.id)}
-              >
-                <div className="session-avatar">{s.id.slice(0, 2).toUpperCase()}</div>
-                <div className="session-info">
-                  <div className="session-id" title={s.id}>{s.id}</div>
-                  <div className="session-meta">
-                    {s.eventCount != null ? `事件 ${s.eventCount}条` : ''}
-                    {s.cwd ? ` · ${s.cwd}` : ''}
-                  </div>
-                  <div className="session-progress" title={s.currentProgress || ''}>{s.currentProgress || '暂无事件'}</div>
-                </div>
-                <div className={`session-badge ${s.cardStatus || 'idle'}`}>{s.cardStatus || 'idle'}</div>
-              </div>
-            ))
-          )}
-        </div>
-      </aside>
-
-      {/* 主内容区 */}
-      <div className="main">
-        <header className="main-header">
-          <div className="session-selector">
-            <button className="back-btn" onClick={() => setView('list')}>← 返回列表</button>
-            <select
-              value={selectedId || ''}
-              onChange={(e) => {
-                if (e.target.value) selectSession(e.target.value);
-              }}
-            >
-              <option value="">选择会话</option>
-              {sessions.map(s => (
-                <option key={s.id} value={s.id}>{s.id}</option>
-              ))}
-            </select>
-            <button className="refresh-btn" onClick={() => {
-              if (selectedId) { loadEvents(selectedId, 0); loadStatus(selectedId); }
-              else { loadSessions(); }
-            }}>
-              刷新
-            </button>
           </div>
-          {error && <div className="error-banner">后端连接失败：{error}</div>}
+          <button className="icon-btn" title="服务器设置" onClick={() => { setServerUrl(getSavedApiBase().replace(/\/api$/, '')); setShowSettings(true); }}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
         </header>
+      )}
 
-        <div className="content">
-          {!selectedId ? (
-            <div className="no-session">请从左侧选择一个会话查看详情</div>
-          ) : (
-            <>
-              <div className="status-bar">
-                <div className={`status-dot ${(selectedSession?.cardStatus || status?.cardStatus || 'idle')}`}></div>
-                <span className="status-text">
-                  {selectedSession?.cardStatus || status?.cardStatus || '未知'}
-                  {status?.errors ? ` · 有错误` : ''}
-                </span>
-                <span className="status-meta">
-                  最后事件时间：{status?.lastEventTime != null ? new Date(status.lastEventTime).toLocaleString() : '-'}
-                </span>
-              </div>
+      {view === 'list' && (
+        <div className="list-page">
+          <header className="list-header">
+            <div className="list-title-row">
+              <h1>DSH 会话</h1>
+              <button className="icon-btn" title="服务器设置" onClick={() => { setServerUrl(getSavedApiBase().replace(/\/api$/, '')); setShowSettings(true); }}>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+              </button>
+            </div>
+            <div className="search-pill">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+              <input
+                type="text"
+                placeholder="搜索会话"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+              />
+            </div>
+          </header>
 
-              <div className="detail-panel">
-                <div className="detail-row">
-                  <span className="detail-label">会话 ID</span>
-                  <span className="detail-value" title={selectedId}>{selectedId}</span>
-                </div>
-                <div className="detail-row">
-                  <span className="detail-label">状态</span>
-                  <span className="detail-value" style={{ color: statusColor(selectedSession?.cardStatus || status?.cardStatus || 'idle') }}>
-                    {selectedSession?.cardStatus || status?.cardStatus || '未知'}
-                  </span>
-                </div>
-                <div className="detail-row">
-                  <span className="detail-label">事件总数</span>
-                  <span className="detail-value">{selectedSession?.eventCount ?? totalSeq}</span>
-                </div>
-                <div className="detail-row">
-                  <span className="detail-label">最后事件时间</span>
-                  <span className="detail-value">{status?.lastEventTime != null ? new Date(status.lastEventTime).toLocaleString() : '-'}</span>
-                </div>
-                <div className="detail-row">
-                  <span className="detail-label">工作目录</span>
-                  <span className="detail-value" title={selectedSession?.cwd || '-'}>{selectedSession?.cwd || '-'}</span>
-                </div>
-                <div className="detail-row">
-                  <span className="detail-label">Agent 预设</span>
-                  <span className="detail-value">{selectedSession?.agentPreset || '-'}</span>
+          <div className="sessions-scroll">
+            {error && (
+              <div className="conn-error">
+                <div>无法连接后端</div>
+                <div className="conn-error-sub">{error}</div>
+                <div className="conn-error-actions">
+                  <button className="pill-btn" onClick={loadSessions}>重试</button>
+                  <button className="pill-btn" onClick={() => { setServerUrl(getSavedApiBase().replace(/\/api$/, '')); setShowSettings(true); }}>修改服务器地址</button>
                 </div>
               </div>
-
-              <div className="events-panel">
-                <div className="events-panel-header">
-                  <h3>事件流</h3>
-                  <span className="event-count">共 {totalSeq} 条，当前显示 {events.length} 条</span>
-                </div>
-                <div className="events-list" ref={eventListRef}>
-                  {events.map((ev, i) => (
-                    <div key={ev.seq != null ? ev.seq : i} className={`event-item type-${ev.type.replace(/\//g, '-')}`}>
-                      <div className="event-type">{typeLabel(ev.type)}</div>
-                      <div className="event-body">
-                        {typeof ev.message === 'string' ? ev.message :
-                         typeof ev.text === 'string' ? ev.text :
-                         typeof ev.content === 'string' ? ev.content :
-                         JSON.stringify(ev, null, 2)}
+            )}
+            {loading && !sessions.length ? (
+              <div className="loading-hint"><span className="spinner"></span> 加载中...</div>
+            ) : filteredSessions.length === 0 && !error ? (
+              <div className="loading-hint">{searchText ? '没有匹配的会话' : '暂无会话'}</div>
+            ) : (
+              groupedSessions.map((item, i) => {
+                if (item.type === 'header') {
+                  return <div key={`h-${item.key}-${i}`} className="date-header">{item.label}</div>;
+                }
+                const s = item.data;
+                const ts = s.updatedAt || s.lastEventTime || s.createdAt || 0;
+                return (
+                  <div key={s.id} className="session-row" onClick={() => selectSession(s.id)}>
+                    <div className={`session-avatar ${s.cardStatus || 'idle'}`}>
+                      {(s.id || '??').replace('session-', '').slice(0, 2).toUpperCase()}
+                    </div>
+                    <div className="session-row-body">
+                      <div className="session-row-top">
+                        <span className="session-row-title" title={s.id}>
+                          {s.title || (s.currentProgress ? s.currentProgress.slice(0, 40) : s.id.slice(0, 16))}
+                        </span>
+                        <span className="session-row-time">{fmtTime(ts)}</span>
                       </div>
-                      <div className="event-seq">seq: {ev.seq != null ? ev.seq : i}</div>
-                      <div className="event-raw">{JSON.stringify(ev, null, 2)}</div>
+                      <div className="session-row-bottom">
+                        <span className="session-row-sub" title={sessionSubtitle(s)}>
+                          {sessionSubtitle(s) || '暂无内容'}
+                        </span>
+                        {s.cardStatus === 'running' && <span className="live-dot"></span>}
+                      </div>
                     </div>
-                  ))}
-                  {events.length === 0 && (
-                    <div className="event-item" style={{ borderLeftColor: 'transparent', background: 'transparent' }}>
-                      <div className="event-type">空</div>
-                      <div className="event-body">暂无事件</div>
-                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {view === 'detail' && (
+        <div className="chat-page">
+          <div className="chat-scroll" ref={chatRef} onScroll={handleChatScroll}>
+            {error && (
+              <div className="conn-error" style={{ margin: '16px' }}>
+                <div>连接异常</div>
+                <div className="conn-error-sub">{error}</div>
+              </div>
+            )}
+            {eventsLoading && chatMessages.length === 0 ? (
+              <div className="loading-hint"><span className="spinner"></span> 加载消息...</div>
+            ) : chatMessages.length === 0 ? (
+              <div className="chat-empty">
+                <div className="chat-empty-icon">💬</div>
+                <div>暂无对话消息</div>
+                <div className="chat-empty-sub">该会话可能只有系统事件，或消息尚未产生</div>
+                <button className="pill-btn" onClick={() => loadEvents(selectedId, 0)}>刷新</button>
+              </div>
+            ) : (
+              chatMessages.map((msg, i) => (
+                <div key={msg.seq != null ? msg.seq : i} className={`msg-row ${msg.kind}`}>
+                  {msg.kind === 'assistant' && (
+                    <div className="msg-avatar assistant">D</div>
+                  )}
+                  <div className="msg-body">
+                    {msg.thinking && msg.kind === 'assistant' && (
+                      <details className="thinking-box">
+                        <summary>💭 思考过程</summary>
+                        <div className="thinking-text">{msg.thinking}</div>
+                      </details>
+                    )}
+                    {msg.text && (
+                      <div className={`msg-bubble ${msg.kind}`}>{msg.text}</div>
+                    )}
+                    <div className="msg-time">{fmtTime(msg.time)}</div>
+                  </div>
+                  {msg.kind === 'user' && (
+                    <div className="msg-avatar user">我</div>
                   )}
                 </div>
-              </div>
-            </>
+              ))
+            )}
+          </div>
+          {!autoScroll && (
+            <button className="scroll-bottom-btn" onClick={() => {
+              setAutoScroll(true);
+              if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight;
+            }}>
+              ↓ 回到底部
+            </button>
           )}
         </div>
-      </div>
+      )}
+
+      {/* 服务器设置弹窗 */}
+      {showSettings && (
+        <div className="settings-overlay" onClick={() => setShowSettings(false)}>
+          <div className="settings-dialog" onClick={(e) => e.stopPropagation()}>
+            <h3>服务器设置</h3>
+            <p className="settings-hint">填写电脑后端地址（IP:端口），保存后立即生效并持久保存。留空则使用内置默认地址。</p>
+            <input
+              type="text"
+              className="settings-input"
+              placeholder="http://192.168.110.159:3822"
+              value={serverUrl}
+              onChange={(e) => setServerUrl(e.target.value)}
+            />
+            <div className="settings-actions">
+              <button className="pill-btn" onClick={() => setShowSettings(false)}>取消</button>
+              <button className="pill-btn primary" onClick={() => saveApiBase(serverUrl.trim())}>保存</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
