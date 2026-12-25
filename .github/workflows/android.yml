@@ -33,7 +33,7 @@ jobs:
       - name: Install Capacitor
         working-directory: mobile-app/web
         run: |
-          npm install @capacitor/core@8.7.2 @capacitor/cli@8.7.2 @capacitor/android@8.7.2
+          npm install @capacitor/core@8.7.2 @capacitor/cli@8.7.2 @capacitor/android@8.7.2 @capacitor/camera@7.0.3
           npx cap add android
 
       - name: Sync Capacitor
