@@ -229,6 +229,38 @@ body {
 .settings-input:focus { border-color: #4c8bf5; background: #ffffff; }
 .settings-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
 
+/* 设置页签 */
+.settings-tabs {
+  display: flex; background: #f2f3f5; border-radius: 10px; padding: 3px; margin-bottom: 14px;
+}
+.settings-tab {
+  flex: 1; border: none; background: transparent; border-radius: 8px;
+  padding: 8px 0; font-size: 13.5px; color: #4e5969; cursor: pointer; font-weight: 500;
+}
+.settings-tab.active { background: #ffffff; color: #1f2329; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+
+/* 扫码页 */
+.auto-find { margin-bottom: 14px; }
+.auto-find-header {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; font-weight: 600; color: #4e5969; margin-bottom: 8px;
+}
+.auto-find-hint { font-size: 12px; color: #a9aeb8; line-height: 1.5; }
+.auto-find-item {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 12px; border: 1px solid #e5e7eb; border-radius: 10px;
+  font-size: 13.5px; margin-bottom: 6px; cursor: pointer; color: #1f2329;
+}
+.auto-find-item.picked { border-color: #4c8bf5; background: #f0f7ff; }
+.auto-find-use { font-size: 12px; color: #4c8bf5; font-weight: 600; }
+.scan-btn {
+  width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 12px; border: 1px dashed #4c8bf5; border-radius: 12px;
+  background: #f0f7ff; color: #4c8bf5; font-size: 14px; font-weight: 500; cursor: pointer;
+}
+.scan-btn:active { background: #e0efff; }
+.scan-status { margin-top: 10px; font-size: 12.5px; color: #4c8bf5; text-align: center; word-break: break-all; }
+
 /* ====== 桌面端适配 ====== */
 @media (min-width: 768px) {
   .sessions-scroll { max-width: 560px; margin: 0 auto; width: 100%; }
