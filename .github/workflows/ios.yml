@@ -40,10 +40,26 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" Info.plist
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" Info.plist
 
-      - name: Build unsigned IPA (device)
-        working-directory: mobile-app/web/ios/App
+      - name: Debug iOS project structure
+        working-directory: mobile-app/web
         run: |
-          xcodebuild -workspace App.xcworkspace \
+          echo "=== ios 目录结构 ==="
+          find ios -maxdepth 3 \( -name "*.xcworkspace" -o -name "*.xcodeproj" \) 2>/dev/null
+          ls -la ios/App/ 2>/dev/null || echo "ios/App 不存在"
+
+      - name: Build unsigned IPA (device)
+        working-directory: mobile-app/web
+        run: |
+          WORKSPACE_PATH=$(find ios -name "App.xcworkspace" -maxdepth 3 | head -1)
+          if [ -z "$WORKSPACE_PATH" ]; then
+            echo "找不到 App.xcworkspace，打印完整目录树："
+            find ios -maxdepth 4 | head -60
+            exit 1
+          fi
+          echo "找到 workspace: $WORKSPACE_PATH"
+          WORKSPACE_DIR=$(dirname "$WORKSPACE_PATH")
+          cd "$WORKSPACE_DIR"
+          xcodebuild -workspace "$(basename "$WORKSPACE_PATH")" \
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
@@ -52,15 +68,27 @@ jobs:
             build
 
       - name: Package IPA
-        working-directory: mobile-app/web/ios/App
+        working-directory: mobile-app/web
         run: |
+          WORKSPACE_PATH=$(find ios -name "App.xcworkspace" -maxdepth 3 | head -1)
+          WORKSPACE_DIR=$(dirname "$WORKSPACE_PATH")
+          APP_PATH=$(find "$WORKSPACE_DIR/build" -name "App.app" -type d -path "*Release-iphoneos*" | head -1)
+          if [ -z "$APP_PATH" ]; then
+            echo "找不到 App.app，打印 build 目录："
+            find "$WORKSPACE_DIR/build" -maxdepth 3 2>/dev/null | head -40
+            exit 1
+          fi
+          echo "找到 App.app: $APP_PATH"
+          cd "$WORKSPACE_DIR"
+          rm -rf Payload
           mkdir -p Payload
-          cp -r build/Release-iphoneos/App.app Payload/
+          cp -r "$APP_PATH" Payload/
           zip -r app-unsigned.ipa Payload/
+          echo "IPA 大小: $(du -h app-unsigned.ipa)"
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
           name: app-unsigned-ipa
-          path: mobile-app/web/ios/App/app-unsigned.ipa
+          path: mobile-app/web/ios/**/*.ipa
           retention-days: 30
