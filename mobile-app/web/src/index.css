@@ -267,3 +267,60 @@ body {
   .list-header { padding-left: calc(50% - 280px); padding-right: calc(50% - 280px); }
   .chat-scroll { padding-left: calc(50% - 380px); padding-right: calc(50% - 380px); }
 }
+
+/* ====== 标题栏按钮组 ====== */
+.title-actions { display: flex; align-items: center; gap: 2px; }
+
+/* ====== 深色模式 ====== */
+html.dark body { background: #111318; color: #e5e8ef; }
+html.dark .app { background: #111318; }
+html.dark .list-page, html.dark .chat-scroll { background: #111318; }
+html.dark .list-header, html.dark .chat-header { background: #1a1d24; border-bottom-color: #2a2e37; }
+html.dark .list-title-row h1 { color: #e5e8ef; }
+html.dark .search-pill { background: #23262e; }
+html.dark .search-pill input { color: #e5e8ef; }
+html.dark .search-pill input::placeholder { color: #6b7280; }
+html.dark .icon-btn { color: #9aa1ad; }
+html.dark .icon-btn:active { background: #23262e; }
+html.dark .session-row { background: #1a1d24; box-shadow: 0 1px 2px rgba(0,0,0,0.3); }
+html.dark .session-row:active { background: #23262e; }
+html.dark .session-row-title { color: #e5e8ef; }
+html.dark .session-row-time, html.dark .session-row-sub { color: #6b7280; }
+html.dark .date-header { color: #6b7280; }
+html.dark .chat-header-title { color: #e5e8ef; }
+html.dark .chat-header-id { color: #6b7280; }
+html.dark .mini-badge { background: #23262e; color: #9aa1ad; }
+html.dark .mini-badge.running { background: #16283f; color: #60a5fa; }
+html.dark .mini-badge.waiting-approval { background: #33270f; color: #fbbf24; }
+html.dark .mini-badge.aborted { background: #3a1512; color: #f87171; }
+html.dark .msg-bubble.assistant { background: #1a1d24; color: #e5e8ef; box-shadow: 0 1px 2px rgba(0,0,0,0.3); }
+html.dark .msg-bubble.user { background: linear-gradient(135deg, #3b6fd4, #2f5fc0); }
+html.dark .msg-time { color: #565c68; }
+html.dark .thinking-box { background: #1a1d24; }
+html.dark .thinking-box summary { color: #6b7280; }
+html.dark .thinking-text { color: #8b93a1; border-top-color: #2a2e37; }
+html.dark .loading-hint, html.dark .chat-empty { color: #6b7280; }
+html.dark .chat-empty-sub { color: #565c68; }
+html.dark .conn-error { background: #3a1512; border-color: #7f1d1d; color: #fca5a5; }
+html.dark .conn-error-sub { color: #f87171; }
+html.dark .pill-btn { background: #23262e; border-color: #2a2e37; color: #9aa1ad; }
+html.dark .pill-btn:active { background: #2a2e37; }
+html.dark .pill-btn.primary { background: #4c8bf5; border-color: #4c8bf5; color: #fff; }
+html.dark .scroll-bottom-btn { background: #1a1d24; color: #60a5fa; box-shadow: 0 2px 10px rgba(0,0,0,0.5); }
+html.dark .settings-overlay { background: rgba(0,0,0,0.6); }
+html.dark .settings-dialog { background: #1a1d24; }
+html.dark .settings-dialog h3 { color: #e5e8ef; }
+html.dark .settings-hint { color: #6b7280; }
+html.dark .settings-tabs { background: #23262e; }
+html.dark .settings-tab { color: #9aa1ad; }
+html.dark .settings-tab.active { background: #2f333d; color: #e5e8ef; }
+html.dark .settings-input { background: #23262e; border-color: #2a2e37; color: #e5e8ef; }
+html.dark .settings-input:focus { border-color: #4c8bf5; background: #23262e; }
+html.dark .auto-find-header { color: #9aa1ad; }
+html.dark .auto-find-hint { color: #565c68; }
+html.dark .auto-find-item { background: #23262e; border-color: #2a2e37; color: #e5e8ef; }
+html.dark .auto-find-item.picked { border-color: #4c8bf5; background: #16283f; }
+html.dark .scan-btn { background: #16283f; border-color: #3b6fd4; color: #60a5fa; }
+html.dark .scan-btn:active { background: #1a2f4d; }
+html.dark .scan-status { color: #60a5fa; }
+html.dark .spinner { border-color: #2a2e37; border-top-color: #4c8bf5; }
