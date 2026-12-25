@@ -39,6 +39,7 @@ jobs:
         run: |
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" Info.plist
           /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" Info.plist
+          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string '用于扫描电脑屏幕上的二维码，自动连接 DSH 后端服务器'" Info.plist 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :NSCameraUsageDescription '用于扫描电脑屏幕上的二维码，自动连接 DSH 后端服务器'" Info.plist
 
       - name: Debug iOS project structure
         working-directory: mobile-app/web
