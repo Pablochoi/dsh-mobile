@@ -5,5 +5,8 @@
   "server": {
     "cleartext": true,
     "androidScheme": "http"
+  },
+  "ios": {
+    "contentInset": "always"
   }
 }
