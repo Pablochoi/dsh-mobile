@@ -50,21 +50,17 @@ jobs:
       - name: Build unsigned IPA (device)
         working-directory: mobile-app/web
         run: |
+          SYMROOT="$(pwd)/ios-build"
+          OBJROOT="$(pwd)/ios-build/objects"
+          DSTROOT="$(pwd)/ios-build/dst"
           if [ -f "ios/App/App.xcodeproj/project.pbxproj" ]; then
             echo "使用 xcodeproj 构建"
             xcodebuild -project ios/App/App.xcodeproj \
               -scheme App \
               -configuration Release \
               -sdk iphoneos \
-              CODE_SIGNING_ALLOWED=NO \
-              CODE_SIGNING_REQUIRED=NO \
-              build
-          elif [ -f "ios/App/App.xcworkspace/contents.xcworkspacedata" ]; then
-            echo "使用 xcworkspace 构建"
-            xcodebuild -workspace ios/App/App.xcworkspace \
-              -scheme App \
-              -configuration Release \
-              -sdk iphoneos \
+              -derivedDataPath "$(pwd)/ios-build/dd" \
+              SYMROOT="$SYMROOT" OBJROOT="$OBJROOT" DSTROOT="$DSTROOT" \
               CODE_SIGNING_ALLOWED=NO \
               CODE_SIGNING_REQUIRED=NO \
               build
@@ -77,17 +73,16 @@ jobs:
       - name: Package IPA
         working-directory: mobile-app/web
         run: |
-          APP_PATH=$(find ios/App/build -name "App.app" -type d -path "*Release-iphoneos*" | head -1)
+          APP_PATH=$(find ios-build -name "App.app" -type d -path "*Release-iphoneos*" | head -1)
           if [ -z "$APP_PATH" ]; then
             echo "找不到 App.app，打印 build 目录："
-            find ios/App/build -maxdepth 3 2>/dev/null | head -40
+            find ios-build -maxdepth 5 2>/dev/null | head -40
             exit 1
           fi
           echo "找到 App.app: $APP_PATH"
-          cd ios/App
-          rm -rf Payload
-          mkdir -p Payload
-          cp -r "$APP_PATH" Payload/
+          mkdir -p ipa-out/Payload
+          cp -r "$APP_PATH" ipa-out/Payload/
+          cd ipa-out
           zip -qr app-unsigned.ipa Payload/
           echo "IPA 大小: $(du -h app-unsigned.ipa)"
 
@@ -95,5 +90,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: app-unsigned-ipa
-          path: mobile-app/web/ios/**/*.ipa
+          path: mobile-app/web/ipa-out/app-unsigned.ipa
           retention-days: 30
