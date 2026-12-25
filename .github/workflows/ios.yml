@@ -50,40 +50,45 @@ jobs:
       - name: Build unsigned IPA (device)
         working-directory: mobile-app/web
         run: |
-          WORKSPACE_PATH=$(find ios -name "App.xcworkspace" -maxdepth 3 | head -1)
-          if [ -z "$WORKSPACE_PATH" ]; then
-            echo "找不到 App.xcworkspace，打印完整目录树："
+          if [ -f "ios/App/App.xcodeproj/project.pbxproj" ]; then
+            echo "使用 xcodeproj 构建"
+            xcodebuild -project ios/App/App.xcodeproj \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              build
+          elif [ -f "ios/App/App.xcworkspace/contents.xcworkspacedata" ]; then
+            echo "使用 xcworkspace 构建"
+            xcodebuild -workspace ios/App/App.xcworkspace \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              build
+          else
+            echo "找不到工程文件"
             find ios -maxdepth 4 | head -60
             exit 1
           fi
-          echo "找到 workspace: $WORKSPACE_PATH"
-          WORKSPACE_DIR=$(dirname "$WORKSPACE_PATH")
-          cd "$WORKSPACE_DIR"
-          xcodebuild -workspace "$(basename "$WORKSPACE_PATH")" \
-            -scheme App \
-            -configuration Release \
-            -sdk iphoneos \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            build
 
       - name: Package IPA
         working-directory: mobile-app/web
         run: |
-          WORKSPACE_PATH=$(find ios -name "App.xcworkspace" -maxdepth 3 | head -1)
-          WORKSPACE_DIR=$(dirname "$WORKSPACE_PATH")
-          APP_PATH=$(find "$WORKSPACE_DIR/build" -name "App.app" -type d -path "*Release-iphoneos*" | head -1)
+          APP_PATH=$(find ios/App/build -name "App.app" -type d -path "*Release-iphoneos*" | head -1)
           if [ -z "$APP_PATH" ]; then
             echo "找不到 App.app，打印 build 目录："
-            find "$WORKSPACE_DIR/build" -maxdepth 3 2>/dev/null | head -40
+            find ios/App/build -maxdepth 3 2>/dev/null | head -40
             exit 1
           fi
           echo "找到 App.app: $APP_PATH"
-          cd "$WORKSPACE_DIR"
+          cd ios/App
           rm -rf Payload
           mkdir -p Payload
           cp -r "$APP_PATH" Payload/
-          zip -r app-unsigned.ipa Payload/
+          zip -qr app-unsigned.ipa Payload/
           echo "IPA 大小: $(du -h app-unsigned.ipa)"
 
       - name: Upload IPA
