@@ -239,10 +239,11 @@ function App() {
     }
     setScanStatus('正在打开摄像头...');
     try {
-      const { Camera, CameraResultType, CameraSource } = await import('./api.js').then(m => m.loadCameraModule());
-      const photo = await Camera.getPhoto({
-        resultType: CameraResultType.Uri,
-        source: CameraSource.Camera,
+      // 动态加载相机插件（懒加载，浏览器环境不会触发）
+      const cameraMod = await import('@capacitor/camera');
+      const photo = await cameraMod.Camera.getPhoto({
+        resultType: cameraMod.CameraResultType.Uri,
+        source: cameraMod.CameraSource.Camera,
         quality: 90,
         allowEditing: false,
         correctOrientation: true,
