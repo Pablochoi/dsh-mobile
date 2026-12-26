@@ -124,9 +124,38 @@ function App() {
   const [autoFound, setAutoFound] = useState([]);
   const [autoSearching, setAutoSearching] = useState(false);
   const [themeMode, setThemeMode] = useState(getThemeMode);
+  const [inputText, setInputText] = useState('');
+  const [sending, setSending] = useState(false);
 
   const selectedSession = sessions.find(s => s.id === selectedId);
   const chatMessages = toChatMessages(events);
+
+  // 发送消息到当前会话
+  const sendMessage = async () => {
+    const text = inputText.trim();
+    if (!text || !selectedId || sending) return;
+    setSending(true);
+    try {
+      const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(selectedId)}/message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setInputText('');
+        setAutoScroll(true);
+        // 立即拉一次新事件（DSH 处理后 SSE 也会推）
+        setTimeout(() => loadEvents(selectedId, nextSinceSeq), 800);
+      } else {
+        setError(data.error || '发送失败');
+      }
+    } catch (e) {
+      setError('发送失败：' + e.message);
+    } finally {
+      setSending(false);
+    }
+  };
 
   // 应用主题 + 监听系统深色变化（auto 模式）
   useEffect(() => {
@@ -439,7 +468,8 @@ function App() {
   const filteredSessions = sessions.filter(s => {
     if (!searchText.trim()) return true;
     const q = searchText.trim().toLowerCase();
-    return (s.id && s.id.toLowerCase().includes(q)) ||
+    return (s.title && s.title.toLowerCase().includes(q)) ||
+           (s.id && s.id.toLowerCase().includes(q)) ||
            (s.cwd && s.cwd.toLowerCase().includes(q)) ||
            (s.currentProgress && s.currentProgress.toLowerCase().includes(q));
   });
@@ -465,10 +495,10 @@ function App() {
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
           </button>
           <div className="chat-header-info">
-            <div className="chat-header-title">DSH 会话</div>
+            <div className="chat-header-title" title={selectedId}>{selectedSession?.title || 'DSH 会话'}</div>
             <div className="chat-header-sub">
               <span className={`mini-badge ${selectedSession?.cardStatus || 'idle'}`}>{statusLabel(selectedSession?.cardStatus)}</span>
-              <span className="chat-header-id" title={selectedId}>{selectedId}</span>
+              <span className="chat-header-id" title={selectedSession?.cwd || selectedId}>{selectedSession?.cwd || selectedId}</span>
             </div>
           </div>
           <button className="icon-btn" title="服务器设置" onClick={openSettings}>
@@ -608,6 +638,39 @@ function App() {
               ↓ 回到底部
             </button>
           )}
+          {/* 消息输入栏 */}
+          <div className="input-bar">
+            <textarea
+              className="input-textarea"
+              placeholder="发消息给 DSH..."
+              value={inputText}
+              rows={1}
+              onChange={(e) => {
+                setInputText(e.target.value);
+                // 自动增高（最多 5 行）
+                e.target.style.height = 'auto';
+                e.target.style.height = Math.min(e.target.scrollHeight, 120) + 'px';
+              }}
+              onKeyDown={(e) => {
+                // Enter 发送，Shift+Enter 换行
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  sendMessage();
+                }
+              }}
+            />
+            <button
+              className="send-btn"
+              disabled={!inputText.trim() || sending}
+              onClick={sendMessage}
+            >
+              {sending ? (
+                <span className="spinner" style={{ width: 16, height: 16 }}></span>
+              ) : (
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+              )}
+            </button>
+          </div>
         </div>
       )}
 
