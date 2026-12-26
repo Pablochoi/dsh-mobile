@@ -95,6 +95,7 @@ router.get('/sessions', (req, res) => {
       id: s.id,
       cardStatus: mapCardStatus(s.status),
       currentProgress: s.currentProgress || buildCurrentProgress(s.events || []),
+      title: s.title || null,
       lastEventTime: s.lastEventTime,
       createdAt: s.createdAt,
       cwd: s.cwd,
