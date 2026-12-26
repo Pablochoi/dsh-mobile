@@ -202,6 +202,14 @@ body {
 .conn-error-sub { font-size: 12.5px; color: #f04438; margin-top: 4px; word-break: break-all; font-weight: 400; }
 .conn-error-actions { display: flex; gap: 8px; margin-top: 10px; }
 
+/* 发送后等待 DSH 回复的提示条 */
+.waiting-hint {
+  display: flex; align-items: center; gap: 8px; justify-content: center;
+  margin: 8px 16px; padding: 10px 14px; border-radius: 12px;
+  background: #f2f6ff; border: 1px solid #d6e4ff; color: #4c8bf5; font-size: 13px;
+}
+html.dark .waiting-hint { background: #16233b; border-color: #1f3a63; color: #93b8f7; }
+
 .pill-btn {
   border: 1px solid #e5e7eb; background: #ffffff; color: #4e5969;
   border-radius: 16px; padding: 6px 16px; font-size: 13px; cursor: pointer;
@@ -209,6 +217,23 @@ body {
 .pill-btn:active { background: #f2f3f5; }
 .pill-btn.primary { background: #4c8bf5; color: #ffffff; border-color: #4c8bf5; }
 .pill-btn.primary:active { background: #3d7ef0; }
+.pill-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* 设置弹窗：DSH 控制端口连接面板 */
+.dsh-connect-panel {
+  background: #f7f8fa; border: 1px solid #eceef2; border-radius: 12px;
+  padding: 12px 14px; margin-bottom: 14px;
+}
+.dsh-connect-row { display: flex; align-items: center; gap: 8px; font-size: 13.5px; color: #1f2329; font-weight: 500; }
+.dsh-conn-badge { font-size: 12px; border-radius: 10px; padding: 2px 10px; }
+.dsh-conn-badge.on { background: #e7f6ec; color: #12864a; }
+.dsh-conn-badge.off { background: #feeceb; color: #d92d20; }
+.dsh-conn-badge.unknown { background: #f2f3f5; color: #8f959e; }
+html.dark .dsh-connect-panel { background: #1e2128; border-color: #2a2e37; }
+html.dark .dsh-connect-row { color: #e5e7eb; }
+html.dark .dsh-conn-badge.on { background: #12351f; color: #4ade80; }
+html.dark .dsh-conn-badge.off { background: #3a1512; color: #f87171; }
+html.dark .dsh-conn-badge.unknown { background: #23262e; color: #9aa1ad; }
 
 /* ====== 设置弹窗 ====== */
 .settings-overlay {
