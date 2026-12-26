@@ -6,6 +6,7 @@ const fs = require('fs');
 const { readSessionFile } = require('../sessions/reader.js');
 const { scanSessions } = require('../sessions/scanner.js');
 const config = require('../config.js');
+const dshRpc = require('../dsh-rpc.js');
 
 const router = express.Router();
 
@@ -166,6 +167,78 @@ router.get('/sessions/:id/status', (req, res) => {
     lastEventTime: target.lastEventTime,
     errors: target.errors
   });
+});
+
+// POST /api/sessions/:id/message —— 向已有会话发消息（转发 DSH session.prompt）
+// 请求体：{ text: string, mode?: 'queue'|'steer' }
+// 成功：{ ok:true, accepted:true, requestId, mode }（收件确认，不代表回复完成）
+// 失败：{ ok:false, code, message }（code 见 dsh-rpc.js ERROR_CODE_MAP）
+const MAX_TEXT_BYTES = 64 * 1024; // 64KB 防呆
+
+router.post('/sessions/:id/message', async (req, res) => {
+  const { id } = req.params;
+  const { text, mode } = req.body || {};
+
+  // 校验：sessionId 必须形如 session-<uuid>（防路径注入式 id）
+  if (!/^session-[A-Za-z0-9-]+$/.test(id)) {
+    return res.status(400).json({ ok: false, code: 'bad-request', message: '会话 ID 格式不正确' });
+  }
+  // 校验：text 非空、不超长
+  if (typeof text !== 'string' || text.trim().length === 0) {
+    return res.status(400).json({ ok: false, code: 'input-invalid', message: '消息内容不能为空' });
+  }
+  if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) {
+    return res.status(400).json({ ok: false, code: 'input-invalid', message: '消息内容超过 64KB 上限' });
+  }
+  // 校验：mode 白名单
+  const sendMode = mode === 'steer' ? 'steer' : 'queue';
+
+  try {
+    const result = await dshRpc.sendPrompt(id, text, sendMode);
+    res.json(result);
+  } catch (e) {
+    const statusMap = {
+      'session-not-found': 404,
+      'agent-busy': 409,
+      'writer-held': 409,
+      'remote-denied': 403,
+      'bad-request': 400,
+      'input-invalid': 400,
+      'dsh-auth-stale': 401,
+      'dsh-not-connected': 503,
+      'dsh-unreachable': 502,
+    };
+    const status = statusMap[e.code] || 502;
+    res.status(status).json({ ok: false, code: e.code || 'rpc-error', message: e.message });
+  }
+});
+
+// GET /api/sessions/:id/wait?timeoutMs=30000&afterSeq=N —— 等本轮结束（转发 DSH session/wait）
+// 主路径不需要它（SSE 已推文件变化）；仅当 App 需要强一致"本轮结束"信号时调用。
+// 成功：{ ok:true, reason:'idle'|'input-required'|'timeout', state:{cursor,running,queue,pendingInput}, output:{records,truncated} }
+router.get('/sessions/:id/wait', async (req, res) => {
+  const { id } = req.params;
+  if (!/^session-[A-Za-z0-9-]+$/.test(id)) {
+    return res.status(400).json({ ok: false, code: 'bad-request', message: '会话 ID 格式不正确' });
+  }
+  const timeoutMs = req.query.timeoutMs != null
+    ? Math.min(Math.max(parseInt(req.query.timeoutMs, 10) || 30000, 1000), 55000)
+    : 30000;
+  const afterSeq = req.query.afterSeq != null ? parseInt(req.query.afterSeq, 10) : undefined;
+  try {
+    const result = await dshRpc.waitSession(id, { timeoutMs, afterSeq });
+    res.json({ ok: true, ...result.value });
+  } catch (e) {
+    const statusMap = {
+      'session-not-found': 404,
+      'remote-denied': 403,
+      'dsh-auth-stale': 401,
+      'dsh-not-connected': 503,
+      'dsh-unreachable': 502,
+    };
+    const status = statusMap[e.code] || 502;
+    res.status(status).json({ ok: false, code: e.code || 'rpc-error', message: e.message });
+  }
 });
 
 module.exports = router;
