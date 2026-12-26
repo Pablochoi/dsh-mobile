@@ -75,7 +75,4 @@ export function expandProbes(rawUrl) {
   return Array.from(probes);
 }
 
-// 动态加载 Capacitor Camera API（避免浏览器环境报错）
-export function loadCameraModule() {
-  return import('@capacitor/camera');
-}
+
