@@ -8,6 +8,7 @@ const fs = require('fs');
 const config = require('./config.js');
 const sessionsRouter = require('./routes/sessions.js');
 const sse = require('./sse.js');
+const dshRpc = require('./dsh-rpc.js');
 
 const app = express();
 app.use(express.json());
@@ -16,9 +17,17 @@ app.use(express.json());
 app.use((req, res, next) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Mobile-Token');
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
+});
+
+// 手机侧可选鉴权（设计 §5.2）：SIDECAR_TOKEN 非空时，/api 下除健康检查外必须带 X-Mobile-Token
+app.use('/api', (req, res, next) => {
+  if (!config.SIDECAR_TOKEN) return next();
+  const supplied = req.get('X-Mobile-Token') || '';
+  if (supplied && supplied === config.SIDECAR_TOKEN) return next();
+  res.status(401).json({ ok: false, code: 'sidecar-unauthorized', message: '缺少或错误的 X-Mobile-Token，请检查 App 设置' });
 });
 
 // SSE 事件流：GET /api/events（必须注册在 sessionsRouter 之前，避免被 /sessions/:id 匹配吞掉）
@@ -52,6 +61,48 @@ app.use((req, res, next) => {
 
 // API 路由
 app.use('/api', sessionsRouter);
+
+// ====== DSH 控制端口：连接与发消息 ======
+
+// 粘贴入口 URL 建立 DSH 连接（换 v2 cookie，落盘）
+app.post('/api/dsh/connect', async (req, res) => {
+  const { url } = req.body || {};
+  try {
+    const result = await dshRpc.connect(url);
+    res.json(result);
+  } catch (e) {
+    const status = e.code === 'token-invalid' ? 401 : 400;
+    res.status(status).json({ ok: false, code: e.code || 'connect-failed', message: e.message });
+  }
+});
+
+// 查询 DSH 连接状态（App 设置页用）
+app.get('/api/dsh/status', (req, res) => {
+  const connected = dshRpc.isConnected();
+  res.json({
+    ok: true,
+    connected,
+    dshPort: dshRpc.state?.dshPort ?? null,
+    authStale: dshRpc.state?.authStale ?? false,
+    cookieExpiresAt: dshRpc.state?.cookieExpiresAt ?? null,
+  });
+});
+
+// DSH 活跃会话列表（RPC 视图，只读白名单 session/list；与文件扫描的 /api/sessions 互为印证）
+app.get('/api/dsh/sessions', async (req, res) => {
+  try {
+    const result = await dshRpc.listSessions();
+    res.json({ ok: true, items: result.value?.items ?? [], count: result.value?.items?.length ?? 0 });
+  } catch (e) {
+    const statusMap = {
+      'dsh-auth-stale': 401,
+      'dsh-not-connected': 503,
+      'dsh-unreachable': 502,
+    };
+    const status = statusMap[e.code] || 502;
+    res.status(status).json({ ok: false, code: e.code || 'rpc-error', message: e.message });
+  }
+});
 
 // ====== 连接页：扫码/跨网络接入 ======
 
@@ -127,6 +178,14 @@ const server = http.createServer(app);
 server.listen(config.PORT, '0.0.0.0', () => {
   console.log(`[mobile-app] HTTP+SSE 服务运行在 http://0.0.0.0:${config.PORT}（局域网可访问）`);
   console.log(`[mobile-app] 会话根目录：${config.SESSIONS_ROOT}`);
+  // 加载 DSH RPC 连接状态（sidecar 重启不丢 cookie）
+  dshRpc.load();
+  // 未连接时自动从凭据文件自签 cookie 连接 DSH（永久有效，用户零操作）
+  if (!dshRpc.isConnected()) {
+    dshRpc.autoConnect(1324).then((ok) => {
+      if (!ok) console.log('[mobile-app] DSH 自动连接未成功，可在 App 设置里粘贴入口 URL');
+    });
+  }
   // 监听回调后再开始预热，避免与 listen 竞争
   setTimeout(() => {
     const t0 = Date.now();
