@@ -78,12 +78,18 @@ router.get('/sessions', (req, res) => {
     // 过滤掉无 cwd 与临时/自检类垃圾会话
     const filtered = allSessions.filter(s => !isTrashCwd(s.cwd));
 
-    // 分页参数：limit（每页数量，默认全部返回，兼容老行为）、offset（起始偏移，默认 0）
-    const limit = req.query.limit == null ? null : Math.max(0, parseInt(req.query.limit, 10));
+    // 分页参数：limit（每页数量）、offset（起始偏移，默认 0）
+    // 无 limit 参数时返回最近 DEFAULT_LIMIT 条（按更新时间倒序），limit=0 仅返回统计
+    const DEFAULT_LIMIT = 100;
+    let limit = req.query.limit == null ? DEFAULT_LIMIT : Math.max(0, parseInt(req.query.limit, 10));
     const offset = req.query.offset == null ? 0 : Math.max(0, parseInt(req.query.offset, 10));
 
-    // limit=0 表示仅返回统计（total），不含会话数据
-    const sliced = (limit == null || limit === 0) ? [] : filtered.slice(offset, offset + limit);
+    // 无 limit 时按最近活跃排序（新会话排前面）
+    const sorted = req.query.limit == null
+      ? [...filtered].sort((a, b) => (b.lastEventTime || 0) - (a.lastEventTime || 0))
+      : filtered;
+
+    const sliced = (limit === 0) ? [] : sorted.slice(offset, offset + limit);
 
     const list = sliced.map(s => ({
       id: s.id,
