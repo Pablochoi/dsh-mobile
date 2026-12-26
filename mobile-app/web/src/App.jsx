@@ -30,15 +30,7 @@ function fmtTime(ts) {
   return d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
-function fmtDate(ts) {
-  if (!ts) return '';
-  const d = new Date(ts);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) return '今天';
-  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
-  if (d.toDateString() === yesterday.toDateString()) return '昨天';
-  return d.toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' });
-}
+
 
 // 从事件对象提取正文文本（拼接 content 数组里的 text 块）
 // 兼容两种结构：assistant/message 在 data.message.content；user/message 直接在 data.content（t4 联调实测）
@@ -124,6 +116,67 @@ function errorHint(code) {
   return { text: '发送失败，请稍后重试' };
 }
 
+// ===== 会话列表过滤与按工作区分组（t6） =====
+
+// AgentTeams 团队任务的内部子代理会话：标题形如 "Agent xxx sent a message: ..."
+// 对用户是纯噪音，整条过滤（server 只按 cwd 过滤，标题兜底取了首条任务指令全文，过滤不掉）
+const AGENT_SUBSESSION_RE = /^Agent\s+.*sent a message:/i;
+
+// 临时/自检类目录（与 server isTrashCwd 同规则）：这类目录下的无标题会话也是噪音
+const TRASH_CWD_RE = /appdata\\[redacted]\\temp|\/tmp|\/var\/tmp|dsh-[a-z0-9]{4,}/i;
+
+// 已确认的内部状态目录（captain 确认）：qq-bridge 内部 agent 状态，用户不想看到
+// 归一化后匹配：正反斜杠统一、不区分大小写
+const INTERNAL_CWD_RES = [
+  /qq-bridge[\/\\]state[\/\\]agents/i,
+];
+
+// 过滤子会话噪音与临时目录会话
+function isVisibleSession(s) {
+  if (s.title && AGENT_SUBSESSION_RE.test(s.title)) return false;
+  if ((!s.title || !s.title.trim()) && s.cwd && TRASH_CWD_RE.test(s.cwd)) return false;
+  if (s.cwd && INTERNAL_CWD_RES.some(re => re.test(s.cwd.replace(/\\/g, '/')))) return false;
+  return true;
+}
+
+// 标题兜底：>80 字符的多为子会话任务指令，截断显示
+function displayTitle(s) {
+  const raw = s.title || (s.currentProgress ? s.currentProgress : s.id);
+  const text = String(raw || '');
+  return text.length > 80 ? text.slice(0, 40) + '…' : text;
+}
+
+// 工作区显示名：F:\鱼缸 → "鱼缸"；C:\Users\...\default-workspace → "default-workspace"（重名拼上级）
+function workspaceName(cwd) {
+  if (!cwd) return '未分组';
+  const norm = cwd.replace(/[/\\]+$/, '');
+  const segs = norm.split(/[/\\]+/).filter(Boolean);
+  if (!segs.length) return '未分组';
+  if (/^[A-Za-z]:$/.test(segs[0])) segs.shift(); // 去掉盘符，保留两级用于重名兜底
+  if (!segs.length) return norm;
+  return segs[segs.length - 1];
+}
+
+// 把会话按 cwd 分组，组内按最近活跃时间倒序，组间按组内最新时间倒序
+function groupSessionsByWorkspace(list) {
+  const map = new Map();
+  for (const s of list) {
+    const key = s.cwd || '__none__';
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(s);
+  }
+  const ts = (s) => s.updatedAt || s.lastEventTime || s.createdAt || 0;
+  const groups = [];
+  for (const [key, items] of map) {
+    items.sort((a, b) => ts(b) - ts(a));
+    groups.push({ key, name: workspaceName(key === '__none__' ? '' : key), cwd: key === '__none__' ? '' : key, items, latest: ts(items[0]) });
+  }
+  groups.sort((a, b) => b.latest - a.latest);
+  // "未分组"杂项组沉底：用户只想看自己工作区的对话
+  groups.sort((a, b) => (a.key === '__none__' ? 1 : 0) - (b.key === '__none__' ? 1 : 0));
+  return groups;
+}
+
 function App() {
   const [sessions, setSessions] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
@@ -156,6 +209,7 @@ function App() {
   const nextSinceSeqRef = useRef(0);
   selectedIdRef.current = selectedId;
   nextSinceSeqRef.current = nextSinceSeq;
+  const [collapsedWs, setCollapsedWs] = useState({}); // 折叠的工作区组：{ [cwd]: true }，默认展开最近活跃的前 2 组
 
   const selectedSession = sessions.find(s => s.id === selectedId);
   const chatMessages = toChatMessages(events);
@@ -605,8 +659,9 @@ function App() {
     setAutoScroll(atBottom);
   };
 
-  // 会话列表搜索过滤
+  // 会话列表过滤：先滤掉 Agent 子会话噪音/临时目录，再按搜索词过滤
   const filteredSessions = sessions.filter(s => {
+    if (!isVisibleSession(s)) return false;
     if (!searchText.trim()) return true;
     const q = searchText.trim().toLowerCase();
     return (s.title && s.title.toLowerCase().includes(q)) ||
@@ -615,18 +670,17 @@ function App() {
            (s.currentProgress && s.currentProgress.toLowerCase().includes(q));
   });
 
-  // 按日期分组
-  const groupedSessions = [];
-  let lastDateKey = null;
-  for (const s of filteredSessions) {
-    const ts = s.updatedAt || s.lastEventTime || s.createdAt || 0;
-    const dateKey = fmtDate(ts);
-    if (dateKey !== lastDateKey) {
-      groupedSessions.push({ type: 'header', key: dateKey, label: dateKey });
-      lastDateKey = dateKey;
-    }
-    groupedSessions.push({ type: 'session', data: s });
-  }
+  // 按工作区（cwd）分组；搜索时自动全展开便于浏览结果
+  const wsGroups = groupSessionsByWorkspace(filteredSessions);
+  const searching = !!searchText.trim();
+  // 默认：前 2 组展开；"未分组"杂项组（无 cwd）超过 20 条时强制折叠
+  const isCollapsed = (key, idx, group) => {
+    if (searching) return false;
+    if (key === '__none__' && group && group.items.length > 20) return true;
+    return key in collapsedWs ? collapsedWs[key] : idx >= 2;
+  };
+  // 点击切换：当前折叠→展开（记 false）；当前展开→折叠（记 true；默认展开组也要能显式折叠）
+  const toggleWs = (key, idx, group) => setCollapsedWs(prev => ({ ...prev, [key]: !isCollapsed(key, idx, group) }));
 
   return (
     <div className="app">
@@ -695,31 +749,39 @@ function App() {
             ) : filteredSessions.length === 0 && !error ? (
               <div className="loading-hint">{searchText ? '没有匹配的会话' : '暂无会话'}</div>
             ) : (
-              groupedSessions.map((item, i) => {
-                if (item.type === 'header') {
-                  return <div key={`h-${item.key}-${i}`} className="date-header">{item.label}</div>;
-                }
-                const s = item.data;
-                const ts = s.updatedAt || s.lastEventTime || s.createdAt || 0;
+              wsGroups.map((g, gi) => {
+                const collapsed = isCollapsed(g.key, gi, g);
                 return (
-                  <div key={s.id} className="session-row" onClick={() => selectSession(s.id)}>
-                    <div className={`session-avatar ${s.cardStatus || 'idle'}`}>
-                      {(s.id || '??').replace('session-', '').slice(0, 2).toUpperCase()}
+                  <div key={g.key} className="ws-group">
+                    <div className="ws-header" onClick={() => toggleWs(g.key, gi, g)} title={g.cwd || undefined}>
+                      <svg className={`ws-arrow ${collapsed ? '' : 'open'}`} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M9 18l6-6-6-6"/></svg>
+                      <span className="ws-name">{g.name}</span>
+                      <span className="ws-meta">{g.items.length} 个会话 · {fmtTime(g.latest)}</span>
                     </div>
-                    <div className="session-row-body">
-                      <div className="session-row-top">
-                        <span className="session-row-title" title={s.id}>
-                          {s.title || (s.currentProgress ? s.currentProgress.slice(0, 40) : s.id.slice(0, 16))}
-                        </span>
-                        <span className="session-row-time">{fmtTime(ts)}</span>
-                      </div>
-                      <div className="session-row-bottom">
-                        <span className="session-row-sub" title={sessionSubtitle(s)}>
-                          {sessionSubtitle(s) || '暂无内容'}
-                        </span>
-                        {s.cardStatus === 'running' && <span className="live-dot"></span>}
-                      </div>
-                    </div>
+                    {!collapsed && g.items.map((s) => {
+                      const ts = s.updatedAt || s.lastEventTime || s.createdAt || 0;
+                      return (
+                        <div key={s.id} className="session-row" onClick={() => selectSession(s.id)}>
+                          <div className={`session-avatar ${s.cardStatus || 'idle'}`}>
+                            {(s.id || '??').replace('session-', '').slice(0, 2).toUpperCase()}
+                          </div>
+                          <div className="session-row-body">
+                            <div className="session-row-top">
+                              <span className="session-row-title" title={s.title || s.id}>
+                                {displayTitle(s)}
+                              </span>
+                              <span className="session-row-time">{fmtTime(ts)}</span>
+                            </div>
+                            <div className="session-row-bottom">
+                              <span className="session-row-sub" title={sessionSubtitle(s)}>
+                                {sessionSubtitle(s) || '暂无内容'}
+                              </span>
+                              {s.cardStatus === 'running' && <span className="live-dot"></span>}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 );
               })
