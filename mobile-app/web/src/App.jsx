@@ -41,11 +41,10 @@ function fmtDate(ts) {
 }
 
 // 从事件对象提取正文文本（拼接 content 数组里的 text 块）
+// 兼容两种结构：assistant/message 在 data.message.content；user/message 直接在 data.content（t4 联调实测）
 function extractText(ev) {
   try {
-    const msg = ev.data?.message;
-    if (!msg) return '';
-    const content = msg.content;
+    const content = ev.data?.message?.content ?? ev.data?.content;
     if (typeof content === 'string') return content;
     if (Array.isArray(content)) {
       return content
@@ -104,6 +103,27 @@ const statusLabel = (s) => {
   }
 };
 
+// 控制端口错误码 → 中文提示 + 是否引导重新连接 DSH（t3 设计文档 §4 错误码表）
+const ERROR_HINTS = {
+  'dsh-auth-stale':    { text: 'DSH 连接已失效，请重新粘贴入口 URL', reconnect: true },
+  'dsh-not-connected': { text: '尚未连接 DSH，请先在设置里粘贴 DSH 入口 URL', reconnect: true },
+  'dsh-unreachable':   { text: '无法连接电脑上的 DSH，请确认 DSH 正在运行' },
+  'session-not-found': { text: '会话不存在或已结束' },
+  'agent-busy':        { text: 'DSH 正忙，消息未送达，请稍后重试' },
+  'writer-held':       { text: '会话正被其它写入者占用，请稍后重试' },
+  'remote-denied':     { text: 'DSH 拒绝了远程访问，请检查 DSH 的远程访问设置' },
+  'bad-request':       { text: '请求格式有误' },
+  'input-invalid':     { text: '消息内容不合法（不能为空，且不超过 64KB）' },
+  'rpc-error':         { text: 'DSH 返回了错误，请稍后重试' },
+  'rpc-protocol':      { text: '与 DSH 的通信协议异常，请重试或重新连接' },
+  'rpc-http-error':    { text: 'DSH 返回了异常状态，请确认其正常运行' },
+};
+
+function errorHint(code) {
+  if (code && ERROR_HINTS[code]) return ERROR_HINTS[code];
+  return { text: '发送失败，请稍后重试' };
+}
+
 function App() {
   const [sessions, setSessions] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
@@ -126,32 +146,144 @@ function App() {
   const [themeMode, setThemeMode] = useState(getThemeMode);
   const [inputText, setInputText] = useState('');
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState(null); // 发送类错误（连接/会话/协议），区别于列表加载错误
+  const [pending, setPending] = useState(null); // 发送后等待回复：{ sinceSeq, startedAt }
+  const [dshConnected, setDshConnected] = useState(null); // 控制端口 DSH 连接状态：null=未知
+  const [entryUrl, setEntryUrl] = useState(''); // DSH 入口 URL（含 ?token=），用于重新连接
+  const [connecting, setConnecting] = useState(false);
+  const waitRef = useRef(null); // 正在进行的 /sessions/:id/wait 请求（AbortController）
+  const selectedIdRef = useRef(null);
+  const nextSinceSeqRef = useRef(0);
+  selectedIdRef.current = selectedId;
+  nextSinceSeqRef.current = nextSinceSeq;
 
   const selectedSession = sessions.find(s => s.id === selectedId);
   const chatMessages = toChatMessages(events);
 
-  // 发送消息到当前会话
+  // 拉取控制端口 DSH 连接状态（设置页展示；失败按未连接处理）
+  const loadDshStatus = async () => {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4000);
+      const res = await fetch(`${API_BASE}/dsh/status`, { signal: ctrl.signal });
+      clearTimeout(timer);
+      const data = await res.json();
+      setDshConnected(data.ok ? !!(data.connected && !data.authStale) : false);
+    } catch (e) {
+      setDshConnected(false);
+    }
+  };
+
+  // 粘贴 DSH 入口 URL（含 ?token=）重新建立控制端口连接
+  const connectDsh = async () => {
+    const url = entryUrl.trim();
+    if (!url || connecting) return;
+    setConnecting(true);
+    try {
+      const res = await fetch(`${API_BASE}/dsh/connect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && data.ok) {
+        setDshConnected(true);
+        setSendError(null);
+        setScanStatus(`已连接 DSH（端口 ${data.dshPort}），30 天内免重连`);
+        setEntryUrl('');
+      } else {
+        setScanStatus(`连接失败：${(data && data.message) || 'DSH 返回了错误'}`);
+      }
+    } catch (e) {
+      setScanStatus('连接失败：无法访问后端服务（' + e.message + '）');
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  // 停止等待回复（清空 pending，中断进行中的 wait 请求）
+  const stopWaiting = () => {
+    setPending(null);
+    if (waitRef.current) {
+      try { waitRef.current.abort(); } catch (e) { /* ignore */ }
+      waitRef.current = null;
+    }
+  };
+
+  // 发送后等待回复：SSE 文件推送是主路径，这里用长轮询 /sessions/:id/wait 兜底
+  // 拿到"本轮结束"信号（idle / input-required）或超时后收尾，再补拉一次新事件
+  const waitForReply = async (sessionId, sinceSeq) => {
+    const startedAt = Date.now();
+    const TIMEOUT_MS = 90000; // 客户端总上限；单次 wait 55s，必要时续期
+    const ctrl = new AbortController();
+    waitRef.current = ctrl;
+    try {
+      while (Date.now() - startedAt < TIMEOUT_MS) {
+        if (selectedIdRef.current !== sessionId) break; // 已切走会话
+        const remain = Math.min(TIMEOUT_MS - (Date.now() - startedAt), 50000);
+        const url = `${API_BASE}/sessions/${encodeURIComponent(sessionId)}/wait?timeoutMs=${remain}&afterSeq=${sinceSeq}`;
+        let data;
+        try {
+          const res = await fetch(url, { signal: ctrl.signal });
+          data = await res.json();
+        } catch (e) {
+          if (ctrl.signal.aborted) break;
+          // 网络抖动/服务重启：退避 3s 再试，退避期间被中止则退出
+          await new Promise(r => setTimeout(r, 3000));
+          if (ctrl.signal.aborted || selectedIdRef.current !== sessionId) break;
+          continue;
+        }
+        if (ctrl.signal.aborted) break;
+        if (data.ok) {
+          if (data.reason === 'idle' || data.reason === 'input-required') {
+            // 本轮结束（或 DSH 在等输入）：补拉新事件后收尾
+            await loadEvents(sessionId, nextSinceSeqRef.current);
+            break;
+          }
+          // reason === 'timeout'：续期继续等
+        }
+        // wait 出错（如连接失效）：由 SSE dsh-auth-stale 事件兜底提示，这里直接收尾
+        if (!data.ok) break;
+      }
+    } finally {
+      if (waitRef.current === ctrl) waitRef.current = null;
+      if (selectedIdRef.current === sessionId) setPending(null);
+    }
+  };
+
+  // 发送消息到当前会话：POST /api/sessions/:id/message（sidecar 转发 DSH session/prompt）
   const sendMessage = async () => {
     const text = inputText.trim();
     if (!text || !selectedId || sending) return;
     setSending(true);
+    setSendError(null);
+    const sessionId = selectedId;
     try {
-      const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(selectedId)}/message`, {
+      const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/message`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text }),
       });
-      const data = await res.json();
-      if (data.ok) {
+      let data;
+      try { data = await res.json(); } catch (e) { data = null; }
+      if (res.ok && data && data.ok) {
         setInputText('');
         setAutoScroll(true);
-        // 立即拉一次新事件（DSH 处理后 SSE 也会推）
-        setTimeout(() => loadEvents(selectedId, nextSinceSeq), 800);
+        // 发送气泡先由 SSE/补拉出现；这里进入"等回复"状态
+        setPending({ sinceSeq: nextSinceSeqRef.current, startedAt: Date.now() });
+        // 立即补拉一次新事件（用户消息落盘后 SSE 可能已错过）
+        setTimeout(() => {
+          if (selectedIdRef.current === sessionId) loadEvents(sessionId, nextSinceSeqRef.current);
+        }, 800);
+        // 长轮询兜底等回复（SSE 正常时只是双保险）
+        waitForReply(sessionId, nextSinceSeqRef.current);
       } else {
-        setError(data.error || '发送失败');
+        const hint = errorHint(data && data.code);
+        setSendError({ ...hint, detail: (data && data.message) || '' });
+        if (hint.reconnect) setDshConnected(false);
       }
     } catch (e) {
-      setError('发送失败：' + e.message);
+      setSendError({ text: '无法连接后端服务，请检查手机与电脑的网络', detail: e.message });
     } finally {
       setSending(false);
     }
@@ -184,6 +316,7 @@ function App() {
     setAutoFound([]);
     setShowSettings(true);
     autoSearchServers();
+    loadDshStatus();
   };
 
   // 局域网自动发现：
@@ -370,6 +503,8 @@ function App() {
     setEvents([]);
     setNextSinceSeq(0);
     setAutoScroll(true);
+    setSendError(null);
+    stopWaiting();
     setupSSE(id);
     setView('detail');
   };
@@ -406,6 +541,12 @@ function App() {
     es.onmessage = (e) => {
       try {
         const data = JSON.parse(e.data);
+        // 控制端口连接失效广播（sidecar dsh-rpc.js markStale）：提示重新粘贴入口 URL
+        if (data && (data.code === 'dsh-auth-stale' || data.type === 'dsh-auth-stale')) {
+          setDshConnected(false);
+          setSendError({ ...errorHint('dsh-auth-stale'), detail: data.message || '' });
+          return;
+        }
         if (data.ok === false) return;
         // 新消息事件直接追加到当前会话
         if (selectedId && (data.type === 'user/message' || data.type === 'assistant/message')) {
@@ -596,6 +737,19 @@ function App() {
                 <div className="conn-error-sub">{error}</div>
               </div>
             )}
+            {sendError && (
+              <div className="conn-error" style={{ margin: '16px' }}>
+                <div>{sendError.text}</div>
+                {sendError.detail && <div className="conn-error-sub">{sendError.detail}</div>}
+                <div className="conn-error-actions">
+                  {sendError.reconnect ? (
+                    <button className="pill-btn primary" onClick={openSettings}>去连接 DSH</button>
+                  ) : (
+                    <button className="pill-btn primary" onClick={() => setSendError(null)}>知道了</button>
+                  )}
+                </div>
+              </div>
+            )}
             {eventsLoading && chatMessages.length === 0 ? (
               <div className="loading-hint"><span className="spinner"></span> 加载消息...</div>
             ) : chatMessages.length === 0 ? (
@@ -628,6 +782,12 @@ function App() {
                   )}
                 </div>
               ))
+            )}
+            {pending && (
+              <div className="waiting-hint">
+                <span className="spinner" style={{ width: 14, height: 14 }}></span>
+                DSH 正在处理，等待回复…
+              </div>
             )}
           </div>
           {!autoScroll && (
@@ -679,6 +839,34 @@ function App() {
         <div className="settings-overlay" onClick={() => setShowSettings(false)}>
           <div className="settings-dialog" onClick={(e) => e.stopPropagation()}>
             <h3>服务器设置</h3>
+            {/* 控制端口：DSH 连接状态 + 重新连接（粘贴入口 URL） */}
+            <div className="dsh-connect-panel">
+              <div className="dsh-connect-row">
+                <span>DSH 控制端口</span>
+                <span className={`dsh-conn-badge ${dshConnected == null ? 'unknown' : dshConnected ? 'on' : 'off'}`}>
+                  {dshConnected == null ? '查询中…' : dshConnected ? '已连接' : '未连接'}
+                </span>
+                <button className="pill-btn" style={{ marginLeft: 'auto', padding: '3px 10px', fontSize: 12 }} onClick={loadDshStatus}>刷新</button>
+              </div>
+              {!dshConnected && (
+                <>
+                  <input
+                    type="text"
+                    className="settings-input"
+                    style={{ marginTop: 8 }}
+                    placeholder="粘贴 DSH 入口 URL（含 ?token=…）"
+                    value={entryUrl}
+                    onChange={(e) => setEntryUrl(e.target.value)}
+                  />
+                  <div className="settings-hint" style={{ margin: '4px 0 0' }}>正常情况下电脑端会自动连接；仅当连接失效时才需要手动粘贴。</div>
+                  <div className="settings-actions">
+                    <button className="pill-btn primary" disabled={!entryUrl.trim() || connecting} onClick={connectDsh}>
+                      {connecting ? '连接中…' : '连接 DSH'}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
             {/* 页签切换（App 内显示扫码页） */}
             <div className="settings-tabs">
               <button className={`settings-tab ${settingsTab === 'scan' ? 'active' : ''}`} onClick={() => setSettingsTab('scan')}>扫码连接</button>
