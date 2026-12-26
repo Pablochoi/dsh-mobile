@@ -78,6 +78,35 @@ function buildCurrentProgressCached(events) {
   }).join(' → ');
 }
 
+// 提取会话标题：取最后一个 session/title 事件（provider 生成的标题优先于 fallback 截断版）
+function extractTitle(events) {
+  let title = null;
+  for (const ev of events || []) {
+    if (ev.type === 'session/title' && ev.data && ev.data.title) {
+      title = ev.data.title;
+    }
+  }
+  return title;
+}
+
+// 提取第一条用户消息文本（无 title 时的兜底）
+function extractFirstUserText(events) {
+  for (const ev of events || []) {
+    if (ev.type !== 'user/message') continue;
+    const content = ev.data?.content;
+    if (typeof content === 'string' && content.trim()) return content.trim();
+    if (Array.isArray(content)) {
+      const text = content
+        .filter(b => b.type === 'text')
+        .map(b => b.text || '')
+        .join(' ')
+        .trim();
+      if (text) return text;
+    }
+  }
+  return null;
+}
+
 // 扫描所有会话，返回每个会话的元数据与统计信息
 function scanSessions(sessionsRoot) {
   const sessionFiles = discoverSessionFiles(sessionsRoot);
@@ -104,10 +133,12 @@ function scanSessions(sessionsRoot) {
       const result = readSessionFile(filePath);
       const header = result.header || {};
       const id = header.id || path.basename(path.dirname(filePath));
+      const title = extractTitle(result.events || []) || extractFirstUserText(result.events || []);
       const entry = {
         id,
         filePath,
         cwd: header.cwd || null,
+        title: title || null,
         createdAt: header.createdAt || null,
         agentPreset: header.agentPreset || null,
         status: result.status,
