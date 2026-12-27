@@ -18,9 +18,11 @@
  * - 无凭证/凭证过期 → HTTP 401
  * - 流式端点（session/follow 等）只能走 WS /api/remote.mux，unary 会 400（gateway/signature-invalid）
  *
- * 安全红线（t3 硬性要求）：
- * - 只允许白名单端点（见 RPC_WHITELIST）：发消息、等回复、列会话、读状态、读队列。
- *   白名单之外一律拒绝，杜绝经 sidecar 暴露 create/fork/rename/cancel/selectModel 等改写操作。
+ * 安全红线（t3 硬性要求 + t7 修订）：
+ * - 只允许白名单端点（见 RPC_WHITELIST / WRITE_WHITELIST）：
+ *   只读白名单：发消息、等回复、列会话、读状态、读队列、模型目录。
+ *   写白名单（t7 新增，单端点）：session/selectModel（模型切换）。
+ *   两个白名单之外一律拒绝，杜绝经 sidecar 暴露 create/fork/rename/cancel 等其余改写操作。
  * - 对 DSH 的请求只发 127.0.0.1，DSH 端口不出局域网。
  * - token/cookie 只落本机 state 文件（0600），日志脱敏前 6 位，不下发手机。
  *
@@ -45,11 +47,12 @@ const CREDENTIALS_FILE = path.join(DSH_HOME, '.credentials.yaml');
 const SECRET_RECORD_KEY = 'client-connection/browser-session';
 
 /**
- * 端点白名单：只允许这些 DSH RPC 经 sidecar 转发。
+ * 只读端点白名单：只允许这些 DSH RPC 经 sidecar 转发。
  * 值为该端点是否流式（流式的 unary POST 必被网关拒绝，列出来只为可读性）。
  * 有意排除的破坏性端点：session/create、session/fork、session/rename、
- * session/selectModel、session/updateQueue、session/cancel、session/attachment、
- * workspace/*、settings/*、terminal/* 等一切写/删/配置操作。
+ * session/updateQueue、session/cancel、session/attachment、
+ * workspace/*、settings/*、terminal/* 等一切写/删/配置操作
+ * （t7 例外：session/selectModel 单独放进 WRITE_WHITELIST）。
  */
 const RPC_WHITELIST = new Set([
   'session/prompt',   // 发消息（业务入口，经 sendPrompt 封装）
@@ -57,6 +60,18 @@ const RPC_WHITELIST = new Set([
   'session/list',     // 活跃会话列表
   'session/state',    // 单会话被动状态
   'session/page',     // 历史分页（只读）
+  // —— t7：模型目录（只读，已实测参数名）——
+  'models/catalog',        // 无参；返回 default + routableProviders + 按 provider 分组的模型目录
+  'llm/listProviders',     // 无参；返回已注册适配器路由 [{id,name}]
+]);
+
+/**
+ * 写端点白名单（t7 新增）：与只读白名单分离，单独审查。
+ * 目前只放行 session/selectModel（App 模型选择器；strict schema 只收
+ * sessionId/provider/model/reasoningEffort 四个字段，改不了别的东西）。
+ */
+const WRITE_WHITELIST = new Set([
+  'session/selectModel',
 ]);
 
 // ====== 状态读写 ======
@@ -361,7 +376,7 @@ function markStale(reason) {
  * @returns {Promise<{ok:true,value:any}|{ok:false,error:{code,message,details}}>}
  */
 async function rpc(endpoint, args, timeoutMs = 10000) {
-  if (typeof endpoint !== 'string' || !RPC_WHITELIST.has(endpoint)) {
+  if (typeof endpoint !== 'string' || (!RPC_WHITELIST.has(endpoint) && !WRITE_WHITELIST.has(endpoint))) {
     // 白名单外一律拒绝：sidecar 不转发任何未审查的 DSH 操作
     throw Object.assign(new Error(`端点 ${String(endpoint)} 不在 sidecar 白名单内，已拒绝`), { code: 'endpoint-forbidden' });
   }
@@ -504,6 +519,33 @@ async function sessionState(sessionId) {
   return unwrap(result, {});
 }
 
+// ====== t7：模型目录与切换 ======
+
+/**
+ * 模型目录（转发 DSH models/catalog，无参只读）。
+ * 返回 ModelCatalog：{ default:{provider,model,reasoningEffort?},
+ * routableProviders:[...], groups:[{id,name,models:[{id,name,description?,reasoning?,badge?}]}], failures:[...] }
+ * 目录里模型很多（十几个 provider），App 端只需 provider/model/reasoning 摘要。
+ */
+async function modelCatalog() {
+  const result = await rpc('models/catalog', {}, 20000);
+  return unwrap(result, {});
+}
+
+/**
+ * 切换会话模型（转发 DSH session/selectModel，写白名单单端点）。
+ * strict schema：request 只收 sessionId/provider/model/reasoningEffort 四个字段。
+ * @returns {Promise<{ok:true,selected:{provider,model,reasoningEffort?}}>}
+ */
+async function selectModel(sessionId, provider, model, reasoningEffort) {
+  const request = { sessionId, provider, model };
+  if (typeof reasoningEffort === 'string' && reasoningEffort.length > 0) {
+    request.reasoningEffort = reasoningEffort;
+  }
+  const result = await rpc('session/selectModel', { request }, 30000);
+  return unwrap(result, {});
+}
+
 module.exports = {
   load,
   connect,
@@ -513,6 +555,8 @@ module.exports = {
   waitSession,
   listSessions,
   sessionState,
+  modelCatalog,
+  selectModel,
   isConnected,
   get state() { return state; },
 };
