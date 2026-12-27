@@ -210,9 +210,60 @@ function App() {
   selectedIdRef.current = selectedId;
   nextSinceSeqRef.current = nextSinceSeq;
   const [collapsedWs, setCollapsedWs] = useState({}); // 折叠的工作区组：{ [cwd]: true }，默认展开最近活跃的前 2 组
+  // ===== 模型选择器（t8 任务 B；接口契约见 t7） =====
+  const [modelInfo, setModelInfo] = useState(null); // { current:{provider,model,reasoningEffort}, models:[...] }
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [modelSwitching, setModelSwitching] = useState(false);
+  const [modelError, setModelError] = useState(null);
 
   const selectedSession = sessions.find(s => s.id === selectedId);
   const chatMessages = toChatMessages(events);
+
+  // 拉取当前会话的模型列表与在用模型（打开会话/切会话时调用；失败静默，不阻塞聊天）
+  const loadModels = async (sessionId) => {
+    if (!sessionId) return;
+    try {
+      const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(sessionId)}/models`);
+      const data = await res.json();
+      if (selectedIdRef.current === sessionId && data.ok) {
+        setModelInfo({ current: data.current || null, models: data.models || [] });
+      }
+    } catch (e) { /* 后端未就绪或网络错误：不显示选择器 */ }
+  };
+
+  // 切换模型：POST {provider,model,reasoningEffort} → {ok,accepted}
+  const switchModel = async (m) => {
+    if (!selectedId || modelSwitching) return;
+    setModelSwitching(true);
+    setModelError(null);
+    try {
+      const res = await fetch(`${API_BASE}/sessions/${encodeURIComponent(selectedId)}/models`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: m.provider, model: m.model, reasoningEffort: m.reasoningEffort }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data && data.ok) {
+        // 以服务端回读为准；失败兜底本地更新显示
+        setModelInfo(prev => prev ? { ...prev, current: { provider: m.provider, model: m.model, reasoningEffort: m.reasoningEffort } } : prev);
+        loadModels(selectedId);
+      } else {
+        setModelError((data && data.message) || '模型切换失败');
+      }
+    } catch (e) {
+      setModelError('模型切换失败：' + e.message);
+    } finally {
+      setModelSwitching(false);
+      setModelMenuOpen(false);
+    }
+  };
+
+  // 模型显示名：label 优先，否则 model；带推理档位后缀
+  const modelLabel = (m) => {
+    if (!m) return '';
+    const name = m.label || m.model || '默认';
+    return m.reasoningEffort ? `${name} · ${m.reasoningEffort}` : name;
+  };
 
   // 拉取控制端口 DSH 连接状态（设置页展示；失败按未连接处理）
   const loadDshStatus = async () => {
@@ -558,8 +609,12 @@ function App() {
     setNextSinceSeq(0);
     setAutoScroll(true);
     setSendError(null);
+    setModelInfo(null);
+    setModelMenuOpen(false);
+    setModelError(null);
     stopWaiting();
     setupSSE(id);
+    loadModels(id);
     setView('detail');
   };
 
@@ -637,6 +692,7 @@ function App() {
     if (selectedId) {
       setupSSE(selectedId);
       loadEvents(selectedId, 0);
+      loadModels(selectedId); // 模型选择器（t8 任务 B）：后端未就绪时静默不显示
     }
     return () => {
       if (sseRef.current) {
@@ -696,6 +752,18 @@ function App() {
               <span className="chat-header-id" title={selectedSession?.cwd || selectedId}>{selectedSession?.cwd || selectedId}</span>
             </div>
           </div>
+          {/* 模型选择器（t8 任务 B）：后端未就绪时 modelInfo=null，整体不渲染 */}
+          {modelInfo && modelInfo.models.length > 0 && (
+            <button className="model-chip" disabled={modelSwitching} onClick={() => setModelMenuOpen(v => !v)} title="切换模型">
+              {modelSwitching ? (
+                <span className="spinner" style={{ width: 12, height: 12 }}></span>
+              ) : (
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2l2.4 4.8L20 8l-4 3.9.9 5.6-4.9-2.6-4.9 2.6.9-5.6L4 8l5.6-1.2z"/></svg>
+              )}
+              <span className="model-chip-name">{modelLabel(modelInfo.current) || '默认模型'}</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+          )}
           <button className="icon-btn" title="服务器设置" onClick={openSettings}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
           </button>
@@ -893,6 +961,32 @@ function App() {
               )}
             </button>
           </div>
+          {/* 模型选择弹出层（t8 任务 B） */}
+          {modelMenuOpen && modelInfo && (
+            <div className="model-overlay" onClick={() => setModelMenuOpen(false)}>
+              <div className="model-menu" onClick={(e) => e.stopPropagation()}>
+                <div className="model-menu-title">选择模型{modelSwitching && <span className="spinner" style={{ width: 12, height: 12, marginLeft: 8 }}></span>}</div>
+                {modelError && <div className="model-menu-error">{modelError}</div>}
+                <div className="model-menu-list">
+                  {modelInfo.models.map((m) => {
+                    const cur = modelInfo.current && modelInfo.current.provider === m.provider && modelInfo.current.model === m.model;
+                    return (
+                      <div key={`${m.provider}/${m.model}`} className={`model-item ${cur ? 'current' : ''}`} onClick={() => { if (!cur && !modelSwitching) switchModel(m); }}>
+                        <div className="model-item-main">
+                          <span className="model-item-name">{m.label || m.model}</span>
+                          {m.reasoningEffort && <span className="model-item-effort">{m.reasoningEffort}</span>}
+                        </div>
+                        <span className="model-item-provider">{m.provider}</span>
+                        {cur && (
+                          <svg className="model-item-check" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
