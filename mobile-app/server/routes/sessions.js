@@ -213,6 +213,159 @@ router.post('/sessions/:id/message', async (req, res) => {
   }
 });
 
+// ====== t7：模型选择器 ======
+
+// 从会话事件流读当前选中模型：最后一条 model/selection 事件的 data。
+// data 结构（实测）：{ provider, model, reasoningEffort? }
+function readCurrentModel(events) {
+  let current = null;
+  for (const ev of events || []) {
+    if (ev.type !== 'model/selection' || !ev.data) continue;
+    const d = ev.data;
+    if (typeof d.provider === 'string' && typeof d.model === 'string') {
+      current = {
+        provider: d.provider,
+        model: d.model,
+        ...(typeof d.reasoningEffort === 'string' && d.reasoningEffort ? { reasoningEffort: d.reasoningEffort } : {}),
+      };
+    }
+  }
+  return current;
+}
+
+// 目录缓存：models/catalog 一次要扫十几个 provider（实测首调 >10s），
+// 60s 内的重复请求直接复用，避免 App 轮询打爆 DSH。
+const catalogCache = { at: 0, value: null, inflight: null };
+const CATALOG_TTL_MS = 60 * 1000;
+
+async function getCachedCatalog() {
+  if (catalogCache.value && Date.now() - catalogCache.at < CATALOG_TTL_MS) {
+    return catalogCache.value;
+  }
+  if (catalogCache.inflight) return catalogCache.inflight;
+  catalogCache.inflight = (async () => {
+    try {
+      const result = await dshRpc.modelCatalog();
+      catalogCache.value = result.value;
+      catalogCache.at = Date.now();
+      return result.value;
+    } finally {
+      catalogCache.inflight = null;
+    }
+  })();
+  return catalogCache.inflight;
+}
+
+// GET /api/sessions/:id/models —— 模型选择器数据（t7）
+// current：会话事件流最后一条 model/selection（无则回落目录 default）
+// models：models/catalog 目录扁平化为 App 契约格式
+// 返回：{ ok:true, id, current:{provider,model,reasoningEffort?}|null,
+//         models:[{provider,model,label?,reasoningEffort?}], catalogDefault?, failures? }
+router.get('/sessions/:id/models', async (req, res) => {
+  const { id } = req.params;
+  if (!/^session-[A-Za-z0-9-]+$/.test(id)) {
+    return res.status(400).json({ ok: false, code: 'bad-request', message: '会话 ID 格式不正确' });
+  }
+  try {
+    const catalog = await getCachedCatalog();
+    const groups = Array.isArray(catalog?.groups) ? catalog.groups : [];
+    const models = [];
+    for (const group of groups) {
+      if (typeof group?.id !== 'string' || !Array.isArray(group.models)) continue;
+      for (const m of group.models) {
+        if (typeof m?.id !== 'string') continue;
+        const reasoningEffort = typeof m?.reasoning?.defaultEffort === 'string' ? m.reasoning.defaultEffort : undefined;
+        models.push({
+          provider: group.id,
+          model: m.id,
+          ...(typeof m.name === 'string' && m.name ? { label: m.name } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
+          ...(m.reasoning && Array.isArray(m.reasoning.efforts) && m.reasoning.efforts.length > 0
+            ? { efforts: m.reasoning.efforts.filter(e => typeof e?.id === 'string').map(e => e.id) }
+            : {}),
+        });
+      }
+    }
+
+    // current：优先会话事件流，其次目录 default（会话从未选过模型时 DSH 用 default 跑）
+    let current = null;
+    try {
+      const sessions = scanSessions(config.SESSIONS_ROOT);
+      const target = sessions.find(s => s.id === id);
+      if (target) current = readCurrentModel(target.events);
+    } catch { /* 扫描失败不阻断，回落目录 default */ }
+    const catalogDefault = catalog?.default && typeof catalog.default.provider === 'string'
+      ? {
+        provider: catalog.default.provider,
+        model: catalog.default.model,
+        ...(typeof catalog.default.reasoningEffort === 'string' && catalog.default.reasoningEffort
+          ? { reasoningEffort: catalog.default.reasoningEffort } : {}),
+      }
+      : null;
+
+    res.json({
+      ok: true,
+      id,
+      current: current || catalogDefault,
+      currentSource: current ? 'session' : (catalogDefault ? 'catalog-default' : 'none'),
+      models,
+      catalogDefault,
+      ...(Array.isArray(catalog?.failures) && catalog.failures.length > 0
+        ? { failures: catalog.failures.map(f => ({ id: f?.id, name: f?.name, message: f?.message })) }
+        : {}),
+    });
+  } catch (e) {
+    const statusMap = {
+      'dsh-auth-stale': 401,
+      'dsh-not-connected': 503,
+      'dsh-unreachable': 502,
+      'rpc-error': 502,
+    };
+    const status = statusMap[e.code] || 502;
+    res.status(status).json({ ok: false, code: e.code || 'rpc-error', message: e.message });
+  }
+});
+
+// POST /api/sessions/:id/models —— 切换会话模型（转发 DSH session/selectModel，写白名单）
+// 请求体：{ provider: string, model: string, reasoningEffort?: string }
+// 返回：{ ok:true, accepted:true, selected:{provider,model,reasoningEffort?} }
+router.post('/sessions/:id/models', async (req, res) => {
+  const { id } = req.params;
+  const { provider, model, reasoningEffort } = req.body || {};
+  if (!/^session-[A-Za-z0-9-]+$/.test(id)) {
+    return res.status(400).json({ ok: false, code: 'bad-request', message: '会话 ID 格式不正确' });
+  }
+  if (typeof provider !== 'string' || provider.length === 0 || provider.length > 128) {
+    return res.status(400).json({ ok: false, code: 'input-invalid', message: 'provider 必须是非空字符串' });
+  }
+  if (typeof model !== 'string' || model.length === 0 || model.length > 256) {
+    return res.status(400).json({ ok: false, code: 'input-invalid', message: 'model 必须是非空字符串' });
+  }
+  if (reasoningEffort !== undefined && (typeof reasoningEffort !== 'string' || reasoningEffort.length > 64)) {
+    return res.status(400).json({ ok: false, code: 'input-invalid', message: 'reasoningEffort 无效' });
+  }
+  try {
+    const result = await dshRpc.selectModel(id, provider, model, reasoningEffort);
+    // 切换成功后目录内容可能变化，作废旧缓存让下次 GET 拿新目录
+    catalogCache.at = 0;
+    res.json({ ok: true, accepted: true, selected: result.value?.selected ?? { provider, model } });
+  } catch (e) {
+    const statusMap = {
+      'session-not-found': 404,
+      'agent-busy': 409,
+      'writer-held': 409,
+      'remote-denied': 403,
+      'bad-request': 400,
+      'input-invalid': 400,
+      'dsh-auth-stale': 401,
+      'dsh-not-connected': 503,
+      'dsh-unreachable': 502,
+    };
+    const status = statusMap[e.code] || 502;
+    res.status(status).json({ ok: false, code: e.code || 'rpc-error', message: e.message });
+  }
+});
+
 // GET /api/sessions/:id/wait?timeoutMs=30000&afterSeq=N —— 等本轮结束（转发 DSH session/wait）
 // 主路径不需要它（SSE 已推文件变化）；仅当 App 需要强一致"本轮结束"信号时调用。
 // 成功：{ ok:true, reason:'idle'|'input-required'|'timeout', state:{cursor,running,queue,pendingInput}, output:{records,truncated} }
