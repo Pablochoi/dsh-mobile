@@ -576,8 +576,75 @@ function App() {
       }
     } catch (e) {
       setError('无法连接到后端：' + e.message);
+      // 连接失败时自动尝试重新扫描（仅原生 App）
+      if (isNativeApp()) {
+        autoRediscoverOnFailure();
+      }
     } finally {
       setLoading(false);
+    }
+  };
+
+  // 连接失败时自动重新扫描服务器（解决换 WiFi 后找不到电脑的问题）
+  const autoRediscoverOnFailure = async () => {
+    if (!isNativeApp()) return;
+    setAutoSearching(true);
+    const found = [];
+    const seen = new Set();
+
+    const probeHost = async (host) => {
+      if (seen.has(host)) return null;
+      seen.add(host);
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 1500);
+        const res = await fetch(`http://${host}:3822/api/health`, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (res.ok) return host;
+      } catch (e) { /* 未命中 */ }
+      return null;
+    };
+
+    // 先试已保存地址
+    const saved = getSavedApiBase();
+    if (saved) {
+      const m = saved.match(/\/\/([^:/]+)/);
+      if (m) {
+        const host = await probeHost(m[1]);
+        if (host) {
+          found.push(`http://${host}:3822`);
+        }
+      }
+    }
+
+    // 扫描常见网段
+    const prefixes = ['192.168.0.', '192.168.1.', '192.168.2.', '192.168.3.', '192.168.10.', '192.168.11.', '192.168.31.', '192.168.100.', '192.168.110.', '192.168.111.', '10.0.0.', '10.0.1.'];
+    const suffixes = [1, 100, 101, 110, 159, 200];
+    const scanHits = [];
+    const scanProbe = async (host) => {
+      if (seen.has(host)) return;
+      seen.add(host);
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 1500);
+        const res = await fetch(`http://${host}:3822/api/health`, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (res.ok) scanHits.push(`http://${host}:3822`);
+      } catch (e) { /* 未命中 */ }
+    };
+    for (let i = 0; i < prefixes.length; i += 12) {
+      const batch = prefixes.slice(i, i + 12);
+      await Promise.all(batch.map(p => Promise.all(suffixes.map(n => scanProbe(p + n)))));
+    }
+
+    setAutoSearching(false);
+    const candidates = Array.from(new Set([...found, ...scanHits]));
+    if (candidates.length > 0) {
+      // 找到新地址，自动切换并重试
+      const newBase = candidates[0];
+      saveApiBase(newBase); // 会触发 window.location.reload()
+    } else {
+      setError('无法找到电脑上的服务，请确认电脑已开机且 sidecar 正在运行');
     }
   };
 
